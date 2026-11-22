@@ -44,6 +44,8 @@ module.exports = {
         LOG_HOST: '0.0.0.0',
         LOG_PORT: 9615,
         LOG_TOKEN: 'logtoken',
+        // 第二个机器人路径（默认同级 ../nonoka-assistant-bot，路径不同时取消注释修改）
+        // ASSISTANT_ROOT: path.resolve(__dirname, '../nonoka-assistant-bot'),
       },
     },
   ],

@@ -1,21 +1,21 @@
 /**
- * 轻量日志网页服务：tail PM2 的日志文件，用 SSE 实时推到浏览器。
- * 除复用项目里的 better-sqlite3 做数据库备份外只用 Node 内置模块。独立于机器人进程运行（机器人崩了也能看日志）。
+ * 轻量日志网页服务：tail 两个机器人（nonoka-ai / nonoka-assistant-bot）的 PM2 日志，用 SSE 实时推到浏览器，并支持分别或一键更新代码。
+ * 除复用项目里的 better-sqlite3 做数据库备份外只用 Node 内置模块，独立于机器人进程运行。
  *
  * 用法：
  *   npx tsx scripts/log-server.ts
  * 环境变量：
- *   LOG_PORT   监听端口，默认 9615
- *   LOG_HOST   绑定地址，默认 0.0.0.0（对外可访问）
- *   LOG_TOKEN  访问令牌，建议设置；设置后需用 ?token=xxx 访问
- *   LOG_FILES  要 tail 的文件，逗号分隔，默认 logs/nonoka.log
- *   LOG_TAIL   初次连接回放的行数，默认 300
- *   LOG_DB_BACKUP_DAYS  记忆库自动备份间隔天数，默认 10，0 关闭
- *   LOG_DB_BACKUP_KEEP  自动备份保留份数，默认 3
- *
- * pm2-logrotate 配置为 retain all 后旧日志会一直保留（见 scripts/setup-logrotate.sh），
- * 切分出来的归档文件（<name>__<时间戳>.log[.gz]）不会再被 tail，但可以通过
- * GET /archives 列出、GET /archive?file=xxx 读取（网页上也有下拉框可以切换查看）。
+ *   LOG_PORT               监听端口，默认 9615
+ *   LOG_HOST               绑定地址，默认 0.0.0.0（对外可访问）
+ *   LOG_TOKEN              访问令牌，建议设置；设置后需用 ?token=xxx 访问
+ *   LOG_TAIL               初次连接回放的行数，默认 500
+ *   LOG_FILES              nonoka-ai 要 tail 的文件（逗号分隔），默认 logs/out.log,logs/error.log
+ *   LOG_UPDATE_APPS        nonoka-ai 更新时 reload 的 PM2 应用名（逗号分隔），默认 nonoka-ai
+ *   ASSISTANT_ROOT         nonoka-assistant-bot 目录，默认 ../nonoka-assistant-bot
+ *   ASSISTANT_LOG_FILES    nonoka-assistant-bot 要 tail 的文件（逗号分隔），默认 logs/out.log,logs/error.log
+ *   ASSISTANT_UPDATE_APPS  nonoka-assistant-bot 更新时 reload 的 PM2 应用名（逗号分隔），默认 nonoka-assistant-bot
+ *   LOG_DB_BACKUP_DAYS     记忆库自动备份间隔天数，默认 10，0 关闭
+ *   LOG_DB_BACKUP_KEEP     自动备份保留份数，默认 3
  */
 import http from 'http';
 import fs from 'fs';
@@ -29,92 +29,159 @@ import Database from 'better-sqlite3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** 程序主目录（scripts 的上一级） */
+/** 主机器人目录（scripts 的上一级） */
 const ROOT = path.resolve(__dirname, '..');
-/** 要打包下载的记忆目录 */
+/** 第二个机器人目录（默认同级 ../nonoka-assistant-bot） */
+const ASSISTANT_ROOT = path.resolve(ROOT, process.env.ASSISTANT_ROOT || '../nonoka-assistant-bot');
+/** 要打包下载的记忆目录（仅 nonoka-ai） */
 const MEMORY_DIR = path.resolve(ROOT, 'data', 'memory');
-/** pm2 要 reload 的应用名（逗号分隔）。注意别写 nonoka-log，否则会把本服务自己重启掉、更新中断 */
-const UPDATE_APPS = (process.env.LOG_UPDATE_APPS || 'nonoka')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
 
 const PORT = Number(process.env.LOG_PORT || 9615);
 const HOST = process.env.LOG_HOST || '0.0.0.0';
 const TOKEN = process.env.LOG_TOKEN || '';
 const TAIL_LINES = Number(process.env.LOG_TAIL || 500);
-const FILES = (process.env.LOG_FILES || 'logs/out.log,logs/error.log')
-  .split(',')
-  .map((f) => f.trim())
-  .filter(Boolean)
-  .map((f) => path.resolve(__dirname, '..', f));
 
-/** 当前连接的 SSE 客户端 */
-const clients = new Set<http.ServerResponse>();
-
-/** 广播一条日志到所有客户端 */
-function broadcast(line: string) {
-  const payload = `data: ${line.replace(/\n/g, '\\n')}\n\n`;
-  for (const res of clients) res.write(payload);
+function parseList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
-/** 是否正在执行更新，避免并发点击重复触发 */
-let updating = false;
+interface BotRuntime {
+  id: string;
+  label: string;
+  root: string;
+  files: string[];
+  updateApps: string[];
+  hasMemory: boolean;
+  clients: Set<http.ServerResponse>;
+}
+
+/** 注意：updateApps 里不要写 nonoka-ai-log，否则会把本服务自己重启掉导致更新中断 */
+const BOTS: BotRuntime[] = [
+  {
+    id: 'nonoka-ai',
+    label: 'Nonoka AI',
+    root: ROOT,
+    files: parseList(process.env.LOG_FILES || 'logs/out.log,logs/error.log').map((f) => path.resolve(ROOT, f)),
+    updateApps: parseList(process.env.LOG_UPDATE_APPS || 'nonoka-ai'),
+    hasMemory: true,
+    clients: new Set(),
+  },
+  {
+    id: 'nonoka-assistant-bot',
+    label: 'Assistant Bot',
+    root: ASSISTANT_ROOT,
+    files: parseList(process.env.ASSISTANT_LOG_FILES || 'logs/out.log,logs/error.log').map((f) => path.resolve(ASSISTANT_ROOT, f)),
+    updateApps: parseList(process.env.ASSISTANT_UPDATE_APPS || 'nonoka-assistant-bot'),
+    hasMemory: false,
+    clients: new Set(),
+  },
+];
+
+const BOT_MAP = new Map<string, BotRuntime>(BOTS.map((b) => [b.id, b]));
+/** 正在更新的机器人 ID 集合，避免并发重复触发 */
+const updatingBots = new Set<string>();
+/** 订阅「全部」合并日志流的 SSE 客户端 */
+const allClients = new Set<http.ServerResponse>();
+
+function writeSse(res: http.ServerResponse, line: string) {
+  if (res.writableEnded) return;
+  try {
+    res.write(`data: ${line.replace(/\n/g, '\\n')}\n\n`);
+  } catch {
+    /* 连接已关闭时忽略，由 req.on('close') 清理 */
+  }
+}
+
+/** 广播某机器人的一条日志到该机器人订阅者和「全部」订阅者 */
+function broadcastBot(bot: BotRuntime, tag: string, line: string) {
+  const singleText = `[${tag}] ${line}`;
+  const allText = `[${bot.id}][${tag}] ${line}`;
+  for (const res of bot.clients) writeSse(res, singleText);
+  for (const res of allClients) writeSse(res, allText);
+}
 
 interface UpdateStep {
   cmd: string;
   args: string[];
 }
 
-/** 顺序执行一组命令，输出实时广播到日志页面（带 [update] 标签） */
-function runSteps(steps: UpdateStep[], done: (ok: boolean) => void) {
-  const line = (s: string) => broadcast(`[update] ${s}`);
+/** 在指定目录顺序执行一组命令，输出实时广播到对应机器人日志流 */
+function runSteps(bot: BotRuntime, steps: UpdateStep[], done: (ok: boolean) => void) {
+  const line = (s: string) => broadcastBot(bot, 'update', s);
   let idx = 0;
   const next = () => {
     if (idx >= steps.length) {
-      line('✅ 更新完成');
+      line(`✅ ${bot.label} 更新完成`);
       done(true);
       return;
     }
     const { cmd, args } = steps[idx++];
     line(`$ ${cmd} ${args.join(' ')}`);
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      done(ok);
+    };
     // Windows 下 git / pm2 常是 .cmd，需要 shell 才能找到
-    const child = spawn(cmd, args, { cwd: ROOT, shell: true });
+    const child = spawn(cmd, args, { cwd: bot.root, shell: true });
     child.stdout.on('data', (d) => d.toString('utf8').split(/\r?\n/).filter(Boolean).forEach(line));
     child.stderr.on('data', (d) => d.toString('utf8').split(/\r?\n/).filter(Boolean).forEach(line));
     child.on('error', (err) => {
       line(`❌ 执行失败: ${err.message}`);
-      done(false);
+      finish(false);
     });
     child.on('close', (code) => {
+      if (settled) return;
       if (code === 0) {
         next();
       } else {
         line(`❌ 命令退出码 ${code}，更新中止`);
-        done(false);
+        finish(false);
       }
     });
   };
   next();
 }
 
-/** 执行「git pull + pm2 reload」，全过程输出广播到日志页面 */
-function doUpdate(done: (ok: boolean) => void) {
-  if (updating) {
-    broadcast('[update] ⚠️ 已有更新任务在执行中，忽略本次请求');
+/** 对单个机器人执行「git pull + pm2 reload」 */
+function doUpdateBot(bot: BotRuntime, done: (ok: boolean) => void) {
+  if (updatingBots.has(bot.id)) {
+    broadcastBot(bot, 'update', `⚠️ ${bot.label} 已有更新任务在执行中，忽略本次请求`);
     done(false);
     return;
   }
-  updating = true;
-  broadcast('[update] 🚀 开始更新代码…');
+  if (!fs.existsSync(bot.root)) {
+    broadcastBot(bot, 'update', `❌ 目录不存在: ${bot.root}`);
+    done(false);
+    return;
+  }
+  updatingBots.add(bot.id);
+  broadcastBot(bot, 'update', `🚀 开始更新 ${bot.label}（${bot.root}）…`);
   const steps: UpdateStep[] = [
     { cmd: 'git', args: ['pull'] },
-    ...UPDATE_APPS.map((app) => ({ cmd: 'pm2', args: ['reload', app] })),
+    ...bot.updateApps.map((app) => ({ cmd: 'pm2', args: ['reload', app] })),
   ];
-  runSteps(steps, (ok) => {
-    updating = false;
+  runSteps(bot, steps, (ok) => {
+    updatingBots.delete(bot.id);
     done(ok);
   });
+}
+
+/** 顺序更新全部机器人（单个失败不阻塞其余机器人） */
+function doUpdateAll(done: () => void) {
+  let idx = 0;
+  const next = () => {
+    if (idx >= BOTS.length) {
+      done();
+      return;
+    }
+    doUpdateBot(BOTS[idx++], () => next());
+  };
+  next();
 }
 
 /** 读取一个文件的全部文本行，自动识别 .gz（pm2-logrotate 压缩后的归档） */
@@ -134,6 +201,8 @@ function readLastLines(file: string, n: number): string[] {
 }
 
 interface ArchiveEntry {
+  bot: string;
+  botLabel: string;
   name: string;
   abs: string;
   tag: string;
@@ -141,7 +210,7 @@ interface ArchiveEntry {
 }
 
 /** 列出某个实时日志文件对应的归档（pm2-logrotate 切分出来的旧文件），新的排前面 */
-function listArchives(file: string): ArchiveEntry[] {
+function listFileArchives(bot: BotRuntime, file: string): ArchiveEntry[] {
   const dir = path.dirname(file);
   const base = path.basename(file, '.log');
   let entries: string[];
@@ -160,15 +229,26 @@ function listArchives(file: string): ArchiveEntry[] {
       } catch {
         /* 文件可能刚好被删，忽略 */
       }
-      return { name, abs, tag: path.basename(file), mtime };
+      return {
+        bot: bot.id,
+        botLabel: bot.label,
+        name,
+        abs,
+        tag: path.basename(file),
+        mtime,
+      };
     })
     .sort((a, b) => b.mtime - a.mtime);
 }
 
+function listBotArchives(bot: BotRuntime): ArchiveEntry[] {
+  return bot.files.flatMap((file) => listFileArchives(bot, file));
+}
+
 /** 凑够最近 n 行：实时文件不够时，往前翻归档补齐（避免刚切分完看起来突然没日志了） */
-function readLastLinesWithHistory(file: string, n: number): string[] {
+function readLastLinesWithHistory(bot: BotRuntime, file: string, n: number): string[] {
   let lines = readLastLines(file, n);
-  const archives = listArchives(file); // 新的在前
+  const archives = listFileArchives(bot, file);
   for (const { abs } of archives) {
     if (lines.length >= n) break;
     const need = n - lines.length;
@@ -177,33 +257,38 @@ function readLastLinesWithHistory(file: string, n: number): string[] {
   return lines;
 }
 
-/** 从一行日志里提取时间戳（配合 pm2 的 log_date_format），提取不到返回 null */
+/** 从一行日志里提取时间戳（兼容 PM2 前缀与 [YYYY-MM-DD HH:mm:ss] 格式） */
 function extractTime(line: string): number | null {
-  const m = line.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?)/);
+  const m = line.match(/^\[?(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?)/);
   if (!m) return null;
   const t = Date.parse(m[1].replace(' ', 'T'));
   return Number.isNaN(t) ? null : t;
 }
 
+interface TailSource {
+  bot: BotRuntime;
+  file: string;
+  prefix: string;
+}
+
 interface MergedLine {
-  tag: string;
+  prefix: string;
   line: string;
   time: number | null;
   fileIdx: number;
   idx: number;
 }
 
-/** 汇总所有文件最近的日志行，按时间排序后只保留最近 n 条（跨文件合计，而非每个文件各 n 条） */
-function readMergedTail(files: string[], n: number): MergedLine[] {
+/** 汇总所有来源最近的日志行，按时间排序后只保留最近 n 条 */
+function readMergedTail(sources: TailSource[], n: number): MergedLine[] {
   const merged: MergedLine[] = [];
-  files.forEach((file, fileIdx) => {
-    const tag = path.basename(file);
+  sources.forEach(({ bot, file, prefix }, fileIdx) => {
     let lastTime: number | null = null;
-    readLastLinesWithHistory(file, n).forEach((line, idx) => {
-      // 没有时间戳的行（如多行堆栈续行）沿用同文件上一行的时间，跟在其后而不是被甩到最前
+    readLastLinesWithHistory(bot, file, n).forEach((line, idx) => {
+      // 没有时间戳的行（如多行堆栈续行）沿用同文件上一行的时间
       const time = extractTime(line) ?? lastTime;
       if (time != null) lastTime = time;
-      merged.push({ tag, line, time, fileIdx, idx });
+      merged.push({ prefix, line, time, fileIdx, idx });
     });
   });
   merged.sort((a, b) => {
@@ -211,7 +296,6 @@ function readMergedTail(files: string[], n: number): MergedLine[] {
     if (a.time == null && b.time == null) {
       return a.fileIdx - b.fileIdx || a.idx - b.idx;
     }
-    // 一边有时间一边没有（整份日志都没时间戳的极端情况），退化为按原始顺序
     return a.time == null ? -1 : 1;
   });
   return merged.slice(-n);
@@ -296,37 +380,37 @@ function buildZip(dir: string, skip: (rel: string) => boolean = () => false): Bu
 
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4); // version needed
-    localHeader.writeUInt16LE(0, 6); // flags
-    localHeader.writeUInt16LE(8, 8); // method: deflate
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(8, 8);
     localHeader.writeUInt16LE(time, 10);
     localHeader.writeUInt16LE(dosDate, 12);
     localHeader.writeUInt32LE(crc, 14);
     localHeader.writeUInt32LE(compressed.length, 18);
     localHeader.writeUInt32LE(content.length, 22);
     localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28); // extra length
+    localHeader.writeUInt16LE(0, 28);
 
     chunks.push(localHeader, nameBuf, compressed);
 
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4); // version made by
-    centralHeader.writeUInt16LE(20, 6); // version needed
-    centralHeader.writeUInt16LE(0, 8); // flags
-    centralHeader.writeUInt16LE(8, 10); // method
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(8, 10);
     centralHeader.writeUInt16LE(time, 12);
     centralHeader.writeUInt16LE(dosDate, 14);
     centralHeader.writeUInt32LE(crc, 16);
     centralHeader.writeUInt32LE(compressed.length, 20);
     centralHeader.writeUInt32LE(content.length, 24);
     centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30); // extra length
-    centralHeader.writeUInt16LE(0, 32); // comment length
-    centralHeader.writeUInt16LE(0, 34); // disk number start
-    centralHeader.writeUInt16LE(0, 36); // internal attrs
-    centralHeader.writeUInt32LE(0, 38); // external attrs
-    centralHeader.writeUInt32LE(offset, 42); // local header offset
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
 
     centralRecords.push(Buffer.concat([centralHeader, nameBuf]));
     offset += localHeader.length + nameBuf.length + compressed.length;
@@ -335,19 +419,19 @@ function buildZip(dir: string, skip: (rel: string) => boolean = () => false): Bu
   const centralDir = Buffer.concat(centralRecords);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(0, 4); // disk number
-  end.writeUInt16LE(0, 6); // disk with central dir
-  end.writeUInt16LE(files.length, 8); // entries this disk
-  end.writeUInt16LE(files.length, 10); // total entries
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
   end.writeUInt32LE(centralDir.length, 12);
-  end.writeUInt32LE(offset, 16); // central dir offset
-  end.writeUInt16LE(0, 20); // comment length
+  end.writeUInt32LE(offset, 16);
+  end.writeUInt16LE(0, 20);
 
   return Buffer.concat([...chunks, centralDir, end]);
 }
 
 /** 监听单个文件的增量内容 */
-function watchFile(file: string) {
+function watchFile(bot: BotRuntime, file: string) {
   let size = 0;
   try {
     size = fs.statSync(file).size;
@@ -356,11 +440,9 @@ function watchFile(file: string) {
   }
 
   const tag = path.basename(file);
-
   let reading = false;
 
   const onChange = () => {
-    // fs.watch 和轮询可能同时触发；正在读时直接跳过，避免重复读同一段
     if (reading) return;
     let stat: fs.Stats;
     try {
@@ -374,7 +456,6 @@ function watchFile(file: string) {
 
     const start = size;
     const end = stat.size;
-    // 立即推进 size，防止后续 onChange 再读同一段（读取是异步的）
     size = end;
     reading = true;
 
@@ -388,25 +469,39 @@ function watchFile(file: string) {
       buf
         .split(/\r?\n/)
         .filter((l) => l.length > 0)
-        .forEach((l) => broadcast(`[${tag}] ${l}`));
+        .forEach((l) => broadcastBot(bot, tag, l));
     });
     stream.on('error', () => {
       reading = false;
-      // 读失败则回退 size，下次重试这段
       if (size === end) size = start;
     });
   };
 
   // fs.watch 在某些平台对追加不灵敏，配合轮询兜底
   try {
-    fs.watch(file, { persistent: true }, onChange);
+    const watcher = fs.watch(file, { persistent: true }, onChange);
+    watcher.on('error', () => {
+      /* 文件轮转或被删除时避免未捕获异常，靠轮询兜底 */
+    });
   } catch {
     /* 文件可能还不存在，靠轮询 */
   }
   setInterval(onChange, 1000);
 }
 
-const PAGE = `<!doctype html>
+function getBotMetas() {
+  return BOTS.map((b) => ({
+    id: b.id,
+    label: b.label,
+    updateApps: b.updateApps,
+    hasMemory: b.hasMemory,
+    exists: fs.existsSync(b.root),
+  }));
+}
+
+function renderPage(): string {
+  const botsJson = JSON.stringify(getBotMetas()).replace(/</g, '\\u003c');
+  return `<!doctype html>
 <html lang="zh">
 <head>
 <meta charset="utf-8" />
@@ -417,24 +512,33 @@ const PAGE = `<!doctype html>
   * { box-sizing: border-box; }
   body { margin: 0; font: 13px/1.5 ui-monospace, Consolas, Menlo, monospace;
          background: #0d1117; color: #c9d1d9; }
-  header { position: sticky; top: 0; display: flex; gap: 12px; align-items: center;
+  header { position: sticky; top: 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
            padding: 10px 14px; background: #161b22; border-bottom: 1px solid #30363d; }
   header b { color: #58a6ff; }
-  header .sp { flex: 1; }
+  header .sp { flex: 1; min-width: 12px; }
   header button, header input, header select { font: inherit; color: #c9d1d9; background: #21262d;
            border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; }
   header button { cursor: pointer; }
+  header button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .tabs { display: inline-flex; gap: 4px; background: #0d1117; padding: 2px; border: 1px solid #30363d; border-radius: 8px; }
+  .tabs button { border: none; background: transparent; border-radius: 6px; padding: 3px 10px; color: #8b949e; }
+  .tabs button.active { background: #1f6feb; color: #fff; }
+  .tabs button.missing { text-decoration: line-through; opacity: 0.65; }
   #status { font-size: 12px; }
   #status.ok { color: #3fb950; }
   #status.off { color: #f85149; }
   #log { padding: 8px 14px; white-space: pre-wrap; word-break: break-word; }
   #log .err { color: #ff7b72; }
+  #log .upd { color: #79c0ff; }
+  #log .bot-ai { color: #58a6ff; font-weight: 600; }
+  #log .bot-asst { color: #d2a8ff; font-weight: 600; }
   #log .line:hover { background: #161b22; }
 </style>
 </head>
 <body>
 <header>
   <b>Nonoka</b> 日志
+  <div id="botTabs" class="tabs"></div>
   <span id="status" class="off">● 连接中…</span>
   <span class="sp"></span>
   <input id="filter" placeholder="过滤关键字…" />
@@ -446,37 +550,109 @@ const PAGE = `<!doctype html>
 </header>
 <div id="log"></div>
 <script>
+  const BOTS = ${botsJson};
   const logEl = document.getElementById('log');
   const statusEl = document.getElementById('status');
   const filterEl = document.getElementById('filter');
   const autoBtn = document.getElementById('autoscroll');
+  const updateBtn = document.getElementById('update');
+  const memoryBtn = document.getElementById('memoryBackup');
+  const archiveSelect = document.getElementById('archiveSelect');
+  const botTabsEl = document.getElementById('botTabs');
+
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token') || '';
+  const validIds = new Set([...BOTS.map((b) => b.id), 'all']);
+  let currentBot = validIds.has(params.get('bot')) ? params.get('bot') : BOTS[0].id;
   let auto = true, filter = '';
-  const token = new URLSearchParams(location.search).get('token') || '';
+  let es = null;
+
+  function apiUrl(pathname, extra = {}) {
+    const q = new URLSearchParams();
+    if (token) q.set('token', token);
+    for (const [k, v] of Object.entries(extra)) {
+      if (v != null && v !== '') q.set(k, v);
+    }
+    const qs = q.toString();
+    return pathname + (qs ? '?' + qs : '');
+  }
+
+  function currentBotObj() {
+    return BOTS.find((b) => b.id === currentBot) || null;
+  }
+
+  function syncToolbar() {
+    for (const btn of botTabsEl.children) {
+      btn.classList.toggle('active', btn.dataset.bot === currentBot);
+    }
+    const bot = currentBotObj();
+    updateBtn.textContent = bot ? ('更新 ' + bot.label) : '更新全部';
+    memoryBtn.style.display = (!bot || bot.hasMemory) ? '' : 'none';
+    document.title = (bot ? bot.label : '全部机器人') + ' - Nonoka Logs';
+  }
+
+  function renderTabs() {
+    botTabsEl.innerHTML = '';
+    const items = [...BOTS.map((b) => ({ id: b.id, label: b.label, exists: b.exists })), { id: 'all', label: '全部', exists: true }];
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.dataset.bot = item.id;
+      btn.textContent = item.label;
+      if (!item.exists) {
+        btn.classList.add('missing');
+        btn.title = '机器人目录不存在，请检查环境变量配置';
+      }
+      btn.onclick = () => selectBot(item.id);
+      botTabsEl.appendChild(btn);
+    }
+    syncToolbar();
+  }
+
+  function selectBot(botId) {
+    if (botId === currentBot && es && !archiveSelect.value) return;
+    currentBot = botId;
+    const u = new URL(location.href);
+    u.searchParams.set('bot', currentBot);
+    history.replaceState(null, '', u.toString());
+    syncToolbar();
+    if (es) { es.close(); es = null; }
+    logEl.innerHTML = '';
+    archiveSelect.value = '';
+    loadArchives();
+    connect();
+  }
 
   autoBtn.onclick = () => { auto = !auto; autoBtn.textContent = '自动滚动: ' + (auto ? '开' : '关'); };
   document.getElementById('clear').onclick = () => { logEl.innerHTML = ''; };
 
-  const updateBtn = document.getElementById('update');
   updateBtn.onclick = async () => {
-    if (!confirm('确定要执行 git pull 并 reload 机器人吗？')) return;
+    const bot = currentBotObj();
+    const msg = bot
+      ? ('确定要对 ' + bot.label + ' 执行 git pull 并 reload (' + bot.updateApps.join(', ') + ') 吗？')
+      : ('确定要对全部机器人（' + BOTS.map((b) => b.label).join('、') + '）执行 git pull 并 reload 吗？');
+    if (!confirm(msg)) return;
+    // 若当前在看历史归档，切回实时流以便看到更新进度
+    if (archiveSelect.value) {
+      archiveSelect.value = '';
+      logEl.innerHTML = '';
+      connect();
+    }
     updateBtn.disabled = true;
-    const old = updateBtn.textContent;
+    const targetBot = currentBot;
     updateBtn.textContent = '更新中…';
     try {
-      const res = await fetch('/update' + (token ? '?token=' + encodeURIComponent(token) : ''), { method: 'POST' });
+      const res = await fetch(apiUrl('/update', { bot: targetBot }), { method: 'POST' });
       if (!res.ok) alert('触发失败: ' + res.status + ' ' + (await res.text()));
     } catch (e) {
       alert('触发失败: ' + e.message);
     } finally {
-      // 进度看日志流即可，稍后恢复按钮
-      setTimeout(() => { updateBtn.disabled = false; updateBtn.textContent = old; }, 5000);
+      setTimeout(() => { updateBtn.disabled = false; syncToolbar(); }, 5000);
     }
   };
-  const memoryBtn = document.getElementById('memoryBackup');
+
   memoryBtn.onclick = () => {
-    const url = '/memory-archive' + (token ? '?token=' + encodeURIComponent(token) : '');
     const a = document.createElement('a');
-    a.href = url;
+    a.href = apiUrl('/memory-archive');
     a.download = '';
     document.body.appendChild(a);
     a.click();
@@ -490,13 +666,28 @@ const PAGE = `<!doctype html>
     }
   };
 
-  function append(text) {
+  function makeLineEl(text, isLive) {
     const div = document.createElement('div');
-    div.className = 'line' + (/\\[error\\.log\\]|error|fail|exception/i.test(text) ? ' err' : '');
-    div.textContent = text;
+    const isErr = (isLive ? /\\[error\\.log\\]|❌|error|fail|exception/i : /error|fail|exception/i).test(text);
+    const isUpd = isLive && !isErr && /\\[update\\]/.test(text);
+    div.className = 'line' + (isErr ? ' err' : (isUpd ? ' upd' : ''));
+    const m = isLive && currentBot === 'all' ? text.match(/^(\\[[^\\]]+\\])(.*)$/) : null;
+    if (m) {
+      const badge = document.createElement('span');
+      badge.className = m[1] === '[nonoka-ai]' ? 'bot-ai' : 'bot-asst';
+      badge.textContent = m[1];
+      div.appendChild(badge);
+      div.appendChild(document.createTextNode(m[2]));
+    } else {
+      div.textContent = text;
+    }
     div.dataset.text = text.toLowerCase();
     if (filter && !div.dataset.text.includes(filter)) div.style.display = 'none';
-    logEl.appendChild(div);
+    return div;
+  }
+
+  function append(text) {
+    logEl.appendChild(makeLineEl(text, true));
     while (logEl.childElementCount > 5000) logEl.removeChild(logEl.firstChild);
     if (auto) window.scrollTo(0, document.body.scrollHeight);
   }
@@ -505,37 +696,45 @@ const PAGE = `<!doctype html>
   function renderArchive(lines) {
     logEl.innerHTML = '';
     const frag = document.createDocumentFragment();
-    for (const text of lines) {
-      const div = document.createElement('div');
-      div.className = 'line' + (/error|fail|exception/i.test(text) ? ' err' : '');
-      div.textContent = text;
-      div.dataset.text = text.toLowerCase();
-      if (filter && !div.dataset.text.includes(filter)) div.style.display = 'none';
-      frag.appendChild(div);
-    }
+    for (const text of lines) frag.appendChild(makeLineEl(text, false));
     logEl.appendChild(frag);
     window.scrollTo(0, document.body.scrollHeight);
   }
 
-  let es = null;
   function connect() {
-    es = new EventSource('/stream' + (token ? '?token=' + encodeURIComponent(token) : ''));
-    es.onopen = () => { statusEl.textContent = '● 已连接'; statusEl.className = 'ok'; };
-    es.onmessage = (e) => append(e.data.replace(/\\\\n/g, '\\n'));
-    es.onerror = () => { statusEl.textContent = '● 断开，重连中…'; statusEl.className = 'off'; };
+    if (es) { es.close(); es = null; }
+    statusEl.textContent = '● 连接中…';
+    statusEl.className = 'off';
+    const targetBot = currentBot;
+    es = new EventSource(apiUrl('/stream', { bot: targetBot }));
+    es.onopen = () => {
+      if (targetBot !== currentBot) return;
+      statusEl.textContent = '● 已连接';
+      statusEl.className = 'ok';
+    };
+    es.onmessage = (e) => {
+      if (targetBot !== currentBot) return;
+      append(e.data.replace(/\\\\n/g, '\\n'));
+    };
+    es.onerror = () => {
+      if (targetBot !== currentBot) return;
+      statusEl.textContent = '● 断开，重连中…';
+      statusEl.className = 'off';
+    };
   }
 
-  const archiveSelect = document.getElementById('archiveSelect');
   async function loadArchives() {
+    const reqBot = currentBot;
     try {
-      const res = await fetch('/archives' + (token ? '?token=' + encodeURIComponent(token) : ''));
+      const res = await fetch(apiUrl('/archives', { bot: reqBot }));
       const list = await res.json();
+      if (reqBot !== currentBot) return;
       const cur = archiveSelect.value;
       archiveSelect.innerHTML = '<option value="">实时</option>';
       for (const a of list) {
         const opt = document.createElement('option');
-        opt.value = a.name;
-        opt.textContent = '[' + a.tag + '] ' + a.name;
+        opt.value = a.bot + '/' + a.name;
+        opt.textContent = (reqBot === 'all' ? '[' + a.botLabel + ']' : '') + '[' + a.tag + '] ' + a.name;
         archiveSelect.appendChild(opt);
       }
       archiveSelect.value = cur;
@@ -543,9 +742,10 @@ const PAGE = `<!doctype html>
       /* 归档列表加载失败不影响实时日志，忽略 */
     }
   }
+
   archiveSelect.onchange = async () => {
-    const name = archiveSelect.value;
-    if (!name) {
+    const val = archiveSelect.value;
+    if (!val) {
       logEl.innerHTML = '';
       if (!es) connect();
       return;
@@ -553,8 +753,13 @@ const PAGE = `<!doctype html>
     if (es) { es.close(); es = null; }
     statusEl.textContent = '● 历史日志（只读）';
     statusEl.className = 'off';
+    const slash = val.indexOf('/');
+    const botId = slash >= 0 ? val.slice(0, slash) : currentBot;
+    const name = slash >= 0 ? val.slice(slash + 1) : val;
+    const reqVal = val;
     try {
-      const res = await fetch('/archive?file=' + encodeURIComponent(name) + (token ? '&token=' + encodeURIComponent(token) : ''));
+      const res = await fetch(apiUrl('/archive', { bot: botId, file: name }));
+      if (archiveSelect.value !== reqVal) return;
       if (!res.ok) { alert('加载失败: ' + res.status + ' ' + (await res.text())); return; }
       const text = await res.text();
       renderArchive(text.split(/\\r?\\n/).filter(Boolean));
@@ -563,11 +768,13 @@ const PAGE = `<!doctype html>
     }
   };
 
+  renderTabs();
   loadArchives();
   connect();
 </script>
 </body>
 </html>`;
+}
 
 function checkAuth(req: http.IncomingMessage): boolean {
   if (!TOKEN) return true;
@@ -575,8 +782,25 @@ function checkAuth(req: http.IncomingMessage): boolean {
   return url.searchParams.get('token') === TOKEN;
 }
 
+/** 解析 ?bot= 参数：缺省返回默认机器人，all 返回 'all'，非法返回 null */
+function resolveTarget(url: URL): BotRuntime | 'all' | null {
+  const raw = url.searchParams.get('bot');
+  if (!raw) return BOTS[0];
+  if (raw === 'all') return 'all';
+  return BOT_MAP.get(raw) ?? null;
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? '', 'http://x');
+
+  if (url.pathname === '/bots') {
+    if (!checkAuth(req)) {
+      res.writeHead(401).end('unauthorized');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(getBotMetas()));
+    return;
+  }
 
   if (url.pathname === '/update') {
     if (!checkAuth(req)) {
@@ -587,8 +811,16 @@ const server = http.createServer((req, res) => {
       res.writeHead(405).end('method not allowed');
       return;
     }
-    doUpdate(() => { });
-    // 立即返回，具体进度通过日志流实时查看
+    const target = resolveTarget(url);
+    if (!target) {
+      res.writeHead(404).end('未知机器人');
+      return;
+    }
+    if (target === 'all') {
+      doUpdateAll(() => { });
+    } else {
+      doUpdateBot(target, () => { });
+    }
     res.writeHead(202, { 'Content-Type': 'text/plain; charset=utf-8' }).end('更新已触发，请查看日志');
     return;
   }
@@ -681,9 +913,19 @@ const server = http.createServer((req, res) => {
       res.writeHead(401).end('unauthorized');
       return;
     }
-    const list = FILES.flatMap(listArchives)
+    const target = resolveTarget(url);
+    if (!target) {
+      res.writeHead(404).end('未知机器人');
+      return;
+    }
+    const entries = target === 'all' ? BOTS.flatMap(listBotArchives) : listBotArchives(target);
+    const list = entries
       .sort((a, b) => b.mtime - a.mtime)
-      .map(({ name, tag, mtime }) => ({ name, tag, mtime }));
+      .map(({
+        bot, botLabel, name, tag, mtime,
+      }) => ({
+        bot, botLabel, name, tag, mtime,
+      }));
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(list));
     return;
   }
@@ -693,9 +935,14 @@ const server = http.createServer((req, res) => {
       res.writeHead(401).end('unauthorized');
       return;
     }
+    const target = resolveTarget(url);
+    if (!target || target === 'all') {
+      res.writeHead(400).end('请指定有效的机器人');
+      return;
+    }
     const name = url.searchParams.get('file') || '';
-    // 只允许读取 listArchives 枚举出来的归档文件，防止路径穿越
-    const found = FILES.flatMap(listArchives).find((a) => a.name === name);
+    // 只允许读取枚举出来的归档文件，防止路径穿越
+    const found = listBotArchives(target).find((a) => a.name === name);
     if (!found) {
       res.writeHead(404).end('未找到该归档日志');
       return;
@@ -709,6 +956,11 @@ const server = http.createServer((req, res) => {
       res.writeHead(401).end('unauthorized');
       return;
     }
+    const target = resolveTarget(url);
+    if (!target) {
+      res.writeHead(404).end('未知机器人');
+      return;
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -716,28 +968,33 @@ const server = http.createServer((req, res) => {
     });
     res.write('retry: 2000\n\n');
 
-    // 回放所有文件最近的日志，按时间合并，跨文件合计只取最近 TAIL_LINES 条
-    for (const { tag, line } of readMergedTail(FILES, TAIL_LINES)) {
-      res.write(`data: [${tag}] ${line.replace(/\n/g, '\\n')}\n\n`);
+    const sources: TailSource[] = target === 'all'
+      ? BOTS.flatMap((bot) => bot.files.map((file) => ({ bot, file, prefix: `[${bot.id}][${path.basename(file)}]` })))
+      : target.files.map((file) => ({ bot: target, file, prefix: `[${path.basename(file)}]` }));
+
+    for (const { prefix, line } of readMergedTail(sources, TAIL_LINES)) {
+      writeSse(res, `${prefix} ${line}`);
     }
 
-    clients.add(res);
-    const ka = setInterval(() => res.write(': ping\n\n'), 25000);
+    const bucket = target === 'all' ? allClients : target.clients;
+    bucket.add(res);
+    const ka = setInterval(() => {
+      if (!res.writableEnded) res.write(': ping\n\n');
+    }, 25000);
     req.on('close', () => {
       clearInterval(ka);
-      clients.delete(res);
+      bucket.delete(res);
     });
     return;
   }
 
-  // 主页
   if (url.pathname === '/') {
     if (!checkAuth(req)) {
       res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' })
         .end('需要 token，请用 ?token=xxx 访问');
       return;
     }
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(renderPage());
     return;
   }
 
@@ -798,11 +1055,12 @@ function backupIfDue() {
   }
 }
 
-FILES.forEach(watchFile);
+BOTS.forEach((bot) => bot.files.forEach((file) => watchFile(bot, file)));
 // 启动后稍等再查，避开和机器人同时启动时的迁移；之后每小时看一次是否到期
 setTimeout(backupIfDue, 60 * 1000);
 setInterval(backupIfDue, 60 * 60 * 1000);
 server.listen(PORT, HOST, () => {
-  console.log(`[log-server] http://${HOST}:${PORT}  tailing: ${FILES.join(', ')}`);
+  const summary = BOTS.map((b) => `${b.id}(${b.files.join(', ')})`).join(' | ');
+  console.log(`[log-server] http://${HOST}:${PORT}  tailing: ${summary}`);
   if (!TOKEN) console.log('[log-server] 警告：未设置 LOG_TOKEN，任何人可访问，建议设置');
 });
