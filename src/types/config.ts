@@ -13,18 +13,6 @@ export interface BotConfig {
     /** API服务密钥 */
     apiKey: string;
   };
-  /** 第三方服务 API 密钥（不通过管理面板读取或修改，直接编辑 config.json） */
-  apiKeys: {
-    /** 画图上游 */
-    imageGen: {
-      /** 图片接口地址 */
-      baseUrl: string;
-      /** 上游密钥 */
-      apiKey: string;
-      /** 图片生成配置 */
-      model: string;
-    };
-  };
   /** AI回复 */
   aiReply: {
     /** 是否开启AI回复 */

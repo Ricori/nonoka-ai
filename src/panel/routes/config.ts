@@ -16,7 +16,7 @@ function parseIdList(v: unknown): number[] | null {
   return [...new Set(nums)];
 }
 
-/** 只暴露面板可编辑的 AI 回复配置，不泄露 wsConfig / nonokaService / apiKeys */
+/** 只暴露面板可编辑的 AI 回复配置，不泄露 wsConfig / nonokaService */
 function redactConfig() {
   const {
     enable, blackList, initiativeList, voiceList = [],

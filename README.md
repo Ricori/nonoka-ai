@@ -31,11 +31,10 @@
 yarn install
 ```
 
-复制 `config_demo.json` 为 `config.json`，填这三个：
+复制 `config_demo.json` 为 `config.json`，填这两个：
 
 - `wsConfig` —— OneBot 正向 WS 的 host / port
 - `botConfig.nonokaService` —— Nonoka 服务地址与 apiKey
-- `botConfig.apiKeys.imageGen` —— 生图服务的上游地址与密钥
 
 然后：
 
@@ -222,7 +221,7 @@ yarn test                 # 关键用例：记忆（test/memory.ts）+ 回复（
 独立的裸 `http.Server`（默认 `127.0.0.1:9616`，环境变量 `ADMIN_HOST`/`ADMIN_PORT`/`ADMIN_TOKEN` 可覆盖），无前端构建依赖，单页 HTML 位于 [page.html](src/panel/page.html)；`?token=` 或 `x-admin-token` 头鉴权，绑定非本地地址时若未显式设置 `ADMIN_TOKEN` 直接拒绝启动。
 
 - `GET /`：合并后的单页管理界面（`/memory` 自动 302 跳转至对应区块兼容旧书签）。
-- `routes/config.ts`：`GET /api/status` 返回 WS 连接状态；`GET/POST /api/config` 热更新 AI 回复配置（显式拒绝暴露/修改 `wsConfig`/`nonokaService`/`apiKeys`）；`POST /api/chat/clean` 手动清理内存短期会话缓存。
+- `routes/config.ts`：`GET /api/status` 返回 WS 连接状态；`GET/POST /api/config` 热更新 AI 回复配置（显式拒绝暴露/修改 `wsConfig`/`nonokaService`）；`POST /api/chat/clean` 手动清理内存短期会话缓存。
 - `routes/memory.ts`：`/api/memory/*` 维护群档案、人物记忆（含原话证据溯源）、记忆黑名单与巩固运行记录；所有配置写入统一经 [src/config.ts](src/config.ts) 原子落盘，所有记忆写入经 `MemoryStore` 保持 FTS/向量同步。
 
 </details>

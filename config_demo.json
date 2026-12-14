@@ -8,13 +8,6 @@
       "baseUrl": "",
       "apiKey": ""
     },
-    "apiKeys": {
-      "imageGen": {
-        "baseUrl": "",
-        "apiKey": "",
-        "model": ""
-      }
-    },
     "aiReply": {
       "enable": true,
       "blackList": [],

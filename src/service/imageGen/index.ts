@@ -6,7 +6,7 @@ import { sleep } from '@/utils/function';
 import { printError, printLog } from '@/utils/print';
 
 /**
- * 图片生成，直连图片接口。
+ * 图片生成，经 nonokaService 转发。
  */
 
 /** 实测出图 60~150s，留到 300s。后台出图不阻塞对话，等久点没关系 */
@@ -15,12 +15,12 @@ const IMAGE_TIMEOUT = 300000;
 /** 拉底图/取回成品图的超时，只是普通下载 */
 const FETCH_TIMEOUT = 30000;
 
-function getUpstreamUrl(path: string) {
-  return `${botConfig.apiKeys.imageGen.baseUrl}${path}`;
+function getServiceUrl(path: string) {
+  return `${botConfig.nonokaService.baseUrl}${path}`;
 }
 
 function getAuthHeader() {
-  return { Authorization: `Bearer ${botConfig.apiKeys.imageGen.apiKey}` };
+  return { Authorization: `Bearer ${botConfig.nonokaService.apiKey}` };
 }
 
 /** 上游的失败原因（余额不足、内容审核等）都在 body 里，只打 message 等于什么都没说 */
@@ -50,14 +50,11 @@ function isContentBlocked(e: any): boolean {
 const RETRY_DELAY = 5000;
 
 /**
- * 值不值得重试。
- *
- * 只认 5xx 和网络层错误：4xx 都是确定性的（内容拦截、鉴权、额度），重来一次还是同样的结果。
- * 超时也不重试——已经等了 240s，再来一轮群友早就散了
+ * 只认非 504 的 5xx 和非超时网络错误：4xx 与超时重来一次没有意义
  */
 function isRetryable(e: any): boolean {
   const status = e?.response?.status;
-  if (status) return status >= 500;
+  if (status) return status >= 500 && status !== 504;
   return e?.code !== 'ECONNABORTED';
 }
 
@@ -209,8 +206,8 @@ export async function generateImage(prompt: string, size: string): Promise<Image
   const safe = prepare(prompt);
 
   try {
-    const res = await withRetry(() => Axios.post(getUpstreamUrl('/v1/images/generations'), {
-      prompt: safe, size, n: 1, model: botConfig.apiKeys.imageGen.model,
+    const res = await withRetry(() => Axios.post(getServiceUrl('/v1/images/generations'), {
+      prompt: safe, size, n: 1,
     }, {
       headers: getAuthHeader(),
       timeout: IMAGE_TIMEOUT,
@@ -242,9 +239,8 @@ export async function editImage(srcImgUrl: string, prompt: string, size: string)
     form.append('prompt', safe);
     form.append('size', size);
     form.append('n', '1');
-    form.append('model', botConfig.apiKeys.imageGen.model);
 
-    return Axios.post(getUpstreamUrl('/v1/images/edits'), form, {
+    return Axios.post(getServiceUrl('/v1/images/edits'), form, {
       headers: { ...form.getHeaders(), ...getAuthHeader() },
       timeout: IMAGE_TIMEOUT,
     });

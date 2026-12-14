@@ -20,7 +20,7 @@ function validateConfig(v: unknown): v is NonokaConfig {
   const { wsConfig: ws, botConfig: bot } = v as Record<string, unknown>;
   if (!isPlainObject(ws) || typeof ws.host !== 'string' || typeof ws.port !== 'number') return false;
   if (!isPlainObject(bot)) return false;
-  const requiredKeys = ['nonokaService', 'apiKeys', 'aiReply'];
+  const requiredKeys = ['nonokaService', 'aiReply'];
   return requiredKeys.every((k) => k in bot);
 }
 
@@ -39,7 +39,6 @@ export function updateBotConfig(updater: (current: BotConfig) => BotConfig) {
   const merged: BotConfig = {
     ...next,
     nonokaService: botConfig.nonokaService,
-    apiKeys: botConfig.apiKeys,
   };
 
   const candidate: NonokaConfig = { wsConfig, botConfig: merged };
