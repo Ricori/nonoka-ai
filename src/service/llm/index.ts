@@ -24,9 +24,12 @@ const FINAL_RESERVE = 20_000;
 // 同一工具轮的查询向量、重排共享截止时间，后台巩固不受影响。
 const toolSignal = new AsyncLocalStorage<AbortSignal>();
 
-function getServiceUrl(path: string) {
+function serviceRequest(path: string) {
   const { baseUrl, apiKey } = botConfig.nonokaService;
-  return `${baseUrl}${path}?apikey=${apiKey}`;
+  return {
+    url: `${baseUrl}${path}`,
+    headers: { Authorization: `Bearer ${apiKey}` },
+  };
 }
 
 /** 只保留服务端认的字段，别把 userId、isMentionMe 这些本地状态发出去 */
@@ -63,9 +66,10 @@ export interface RerankScope { asOf: string; subject?: string }
 
 /** 检索证据重排，失败返回 null，由调用方降级 */
 export async function rerankEvidence(query: string, candidates: RerankCandidate[], scope?: RerankScope): Promise<string | null> {
-  const ret = await Axios.post(getServiceUrl('/llm/rerank'), { query, candidates, ...(scope ? { scope } : {}) }, { timeout: RERANK_TIMEOUT, signal: toolSignal.getStore() })
+  const { url, headers } = serviceRequest('/api/llm/memory/rerank');
+  const ret = await Axios.post(url, { query, candidates, ...(scope ? { scope } : {}) }, { headers, timeout: RERANK_TIMEOUT, signal: toolSignal.getStore() })
     .catch(() => { printError('[LLM rerank] 证据服务不可用'); return null; });
-  return ret?.data?.success === true && Array.isArray(ret.data.decisions)
+  return Array.isArray(ret?.data?.decisions)
     ? JSON.stringify({ decisions: ret.data.decisions }) : null;
 }
 
@@ -91,10 +95,11 @@ interface ToolRound {
 /** 本地执行一次工具调用，返回给模型看的文本 */
 export type ToolRunner = (name: string, input: unknown) => Promise<string>;
 
-/** 发一次 /llm/reply，可能拿到文本，也可能拿到「要调工具」 */
+/** 发一次 /api/llm/reply，可能拿到文本，也可能拿到「要调工具」 */
 async function postReply(body: object, timeout: number) {
+  const { url, headers } = serviceRequest('/api/llm/reply');
   const request = measuring() ? { ...body, includeMetrics: true } : body;
-  const ret = await Axios.post(getServiceUrl('/llm/reply'), request, { timeout }).catch((e) => {
+  const ret = await Axios.post(url, request, { headers, timeout }).catch((e) => {
     printError(`[LLM reply error] ${e.message}`);
     return null;
   });
@@ -176,9 +181,11 @@ export async function extractMemory(
   messages: string[],
   existing: { id: number, kind: string, text: string, pinned: boolean }[],
 ): Promise<MemoryOpDTO[] | null> {
-  const ret = await Axios.post(getServiceUrl('/llm/memory/extract'), {
+  const { url, headers } = serviceRequest('/api/llm/memory/extract');
+  const ret = await Axios.post(url, {
     nickName, messages, existing,
   }, {
+    headers,
     timeout: COMMON_TIMEOUT,
   }).catch((e) => {
     printError(`[LLM memory extract error] ${e.message}`);
@@ -202,7 +209,9 @@ export interface EmbedResult {
 export async function embedTexts(texts: string[]): Promise<EmbedResult | null> {
   if (texts.length === 0) return { vectors: [], model: null };
 
-  const ret = await Axios.post(getServiceUrl('/llm/embed'), { texts }, {
+  const { url, headers } = serviceRequest('/api/llm/embed');
+  const ret = await Axios.post(url, { texts }, {
+    headers,
     signal: toolSignal.getStore(),
     timeout: COMMON_TIMEOUT,
   }).catch((e) => {

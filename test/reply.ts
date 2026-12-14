@@ -69,13 +69,15 @@ const user = (message: string, isMentionMe = false): FormattedMessage => ({
   let upstreamHits = 0;
   let fail = false;
   const stub = http.createServer((req, res) => {
+    assert.equal(req.url, '/api/search');
+    assert.equal(req.headers.authorization, 'Bearer testkey');
     req.resume();
     req.on('end', () => {
       upstreamHits += 1;
       res.writeHead(fail ? 502 : 200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(fail
-        ? { success: false, error: 'search failed' }
-        : { success: true, answer: '多云', results: [{ title: '天气', url: 'https://x.test', snippet: '多云' }] }));
+        ? { error: 'Search failed', code: 'upstream_error' }
+        : { answer: '多云', results: [{ title: '天气', url: 'https://x.test', snippet: '多云' }] }));
     });
   }).listen(PORT, '127.0.0.1');
   // 全部指向假服务端，不烧真实额度

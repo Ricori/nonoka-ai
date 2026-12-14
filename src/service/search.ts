@@ -29,20 +29,13 @@ export interface SearchOptions {
   timeRange?: string;
 }
 
-function getServiceUrl(path: string) {
-  const { baseUrl, apiKey } = botConfig.nonokaService;
-  return `${baseUrl}${path}?apikey=${apiKey}`;
-}
-
-/**
- * 搜一次。失败返回 null，与「搜到了但没结果」的空 hits 区分开——
- * 前者要告诉模型是查询出错，后者是确实没搜到，两种说法不一样
- */
 export async function searchWeb(
   query: string,
   options: SearchOptions = {},
 ): Promise<SearchResult | null> {
-  const ret = await Axios.post(getServiceUrl('/search'), { query, ...options }, {
+  const { baseUrl, apiKey } = botConfig.nonokaService;
+  const ret = await Axios.post(`${baseUrl}/api/search`, { query, ...options }, {
+    headers: { Authorization: `Bearer ${apiKey}` },
     timeout: SEARCH_TIMEOUT,
   }).catch((e) => {
     printError(`[Search error] ${e.message}`);
