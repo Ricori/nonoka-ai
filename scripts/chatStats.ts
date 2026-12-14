@@ -22,6 +22,9 @@ export function summarize(turns: TurnMetrics[]) {
   const outcomes: Record<string, number> = {};
   for (const c of calls) outcomes[c.outcome] = (outcomes[c.outcome] ?? 0) + 1;
   const hits = known.filter((c) => c.cached! > 0).length;
+  const searchCalls = calls.filter((c) => (c.searches ?? 0) > 0);
+  const searches = searchCalls.reduce((s, c) => s + (c.searches ?? 0), 0);
+  const searchTurns = turns.filter((t) => t.calls.some((c) => (c.searches ?? 0) > 0)).length;
   const delivery = (result: TurnMetrics['delivery']) => turns.filter((t) => t.delivery === result).length;
   return {
     turns: turns.length, requests: turns.reduce((s, t) => s + t.requests, 0), reportedCalls: calls.length,
@@ -29,7 +32,9 @@ export function summarize(turns: TurnMetrics[]) {
     firstHits: first.filter((c) => c.cached! > 0).length, firstMeasured: first.length,
     hits, measured: known.length, hitRate: rate(hits, known.length), coverage: rate(cached, input),
     input: sum('input'), cached: known.length ? cached : null, nonCached: known.length ? input - cached : null,
-    output: sum('output'), reasoning: sum('reasoning'), outcomes,
+    output: sum('output'), reasoning: sum('reasoning'),
+    searches, searchTurns, searchRate: rate(searchTurns, turns.length),
+    outcomes,
     expected: expected.length, complete: delivery('sent'), partial: delivery('partial'),
     failed: delivery('failed') + delivery('error'), cancelled: delivery('cancelled'),
     missing: expected.filter((t) => t.delivery === 'no_reply').length,

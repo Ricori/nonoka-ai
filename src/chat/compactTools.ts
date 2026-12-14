@@ -16,11 +16,6 @@ const descriptions = new Map<string, [string, Record<string, string>]>([
     keywords,
     days: '回溯天数，默认及上限 45，更早的原文已归档。',
   }]],
-  ['web_search', ['查不确定的时效信息，如新闻、赛事、天气或版本动态。群友、群聊、自身和闲聊不用。', {
-    query: '提炼搜索关键词，别照抄群友原话。',
-    recency: '仅有时效要求时限定时间。',
-    topic: '仅明确找新闻报道时填 news。',
-  }]],
   ['draw_image', [`应邀画图或想分享画面时用。${wait}`, {
     prompt: '中英文详述画面、构图和风格，不写年龄或年级。',
   }]],

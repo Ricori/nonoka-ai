@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import http from 'http';
 import { botConfig } from '@/config';
 import type { FormattedMessage } from '@/types/message';
 import { GroupReplyTrigger, scoreMoment } from '@/chat/trigger';
 import { matchAlias, normalizeAlias, normalizeText } from '@/memory/identity/nameMatch';
-import { runSearchTool } from '@/tools/search';
+import { canSearch, getSearchUsage, noteSearchUsed } from '@/tools/search';
 import { sanitizePrompt } from '@/service/imageGen';
 
 const user = (message: string, isMentionMe = false): FormattedMessage => ({
@@ -63,44 +62,24 @@ const user = (message: string, isMentionMe = false): FormattedMessage => ({
   console.log('✓ 画图 prompt：中英文年龄与年级都被抹掉，主体不误伤');
 }
 
-// -------- 搜索每群日额度 --------
+// -------- 搜索每群开关与日额度 --------
 {
-  const PORT = 8788;
-  let upstreamHits = 0;
-  let fail = false;
-  const stub = http.createServer((req, res) => {
-    assert.equal(req.url, '/api/search');
-    assert.equal(req.headers.authorization, 'Bearer testkey');
-    req.resume();
-    req.on('end', () => {
-      upstreamHits += 1;
-      res.writeHead(fail ? 502 : 200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(fail
-        ? { error: 'Search failed', code: 'upstream_error' }
-        : { answer: '多云', results: [{ title: '天气', url: 'https://x.test', snippet: '多云' }] }));
-    });
-  }).listen(PORT, '127.0.0.1');
-  // 全部指向假服务端，不烧真实额度
-  botConfig.nonokaService = { baseUrl: `http://127.0.0.1:${PORT}`, apiKey: 'testkey' };
   botConfig.aiReply.search = {
-    enable: true, whiteGroupIds: [], dailyLimit: 2, count: 5,
+    enable: true, whiteGroupIds: [], dailyLimit: 2,
   };
-  try {
-    const search = (g: number) => runSearchTool(g, 'web_search', { query: 'x' });
-    assert.ok((await search(70007)).includes('【概要】'));
-    assert.ok((await search(70007)).includes('【概要】'));
-    upstreamHits = 0;
-    assert.ok((await search(70007)).includes('今天查得太多了'));
-    assert.equal(upstreamHits, 0);
-    assert.ok((await search(80008)).includes('【概要】'));
-    // 上游失败也要记账，否则一直失败等于额度无限
-    fail = true;
-    await search(90009);
-    await search(90009);
-    fail = false;
-    assert.ok((await search(90009)).includes('今天查得太多了'));
-    console.log('✓ 搜索额度：超额不打上游，按群隔离，失败也计数');
-  } finally {
-    stub.close();
-  }
+  assert.equal(canSearch(70007), true);
+  noteSearchUsed(70007, 1);
+  assert.equal(canSearch(70007), true);
+  noteSearchUsed(70007, 1);
+  assert.equal(canSearch(70007), false);
+  assert.deepEqual(getSearchUsage(70007), { used: 2, limit: 2 });
+  // 按群隔离
+  assert.equal(canSearch(80008), true);
+  // 白名单与总开关
+  botConfig.aiReply.search = { enable: true, whiteGroupIds: [80008], dailyLimit: 2 };
+  assert.equal(canSearch(80008), true);
+  assert.equal(canSearch(90009), false);
+  botConfig.aiReply.search = { enable: false, whiteGroupIds: [], dailyLimit: 2 };
+  assert.equal(canSearch(80008), false);
+  console.log('✓ 搜索额度：按群隔离、超额停用、白名单与开关生效');
 }

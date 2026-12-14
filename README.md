@@ -59,7 +59,7 @@ yarn dev
         │                              │
         ▼                              ▼
  src/service/*（HTTP 封装）     src/memory/* + src/tools/*
- LLM / 生图 / 搜网 / TTS        SQLite 记忆库（FTS5 + 向量）/ 身份消解 / 工具集
+ LLM / 生图 / TTS               SQLite 记忆库（FTS5 + 向量）/ 身份消解 / 工具与限额
 ```
 
 ```
@@ -68,8 +68,8 @@ src/config.ts       全局配置加载、校验、热更新与原子落盘（单
 src/bot/            OneBot 正向 WS 与精简收发 API（sendGroupMsg / sendPrivateMsg / getMessageFromId）
 src/chat/           AI 回复核心编排：群聊/私聊处理、防抖与会话队列、主动插话、格式化、分段发送、会话缓存与群档案
 src/memory/         SQLite 记忆系统（ingest / segment / extract / store / vector / retrieve / consolidate）与身份消解（identity/）
-src/tools/          非记忆类 LLM 工具：画图（imageGen.ts）、联网搜索（search.ts）
-src/service/        外部 HTTP 服务封装：LLM、生图、搜网、TTS
+src/tools/          非记忆类工具与配额：画图（imageGen.ts）、联网搜索配额（search.ts）
+src/service/        外部 HTTP 服务封装：LLM、生图、TTS
 src/tasks/          定时调度器（scheduler.ts）与定时任务：会话缓存清理、记忆巩固
 src/panel/          单页 Web 管理面板（page.html + /api/config + /api/status + /api/chat/clean + /api/memory/*）
 src/types/          TypeScript 类型定义

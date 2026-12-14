@@ -11,9 +11,7 @@ import { getMentionedUserIds } from '@/memory/identity/mention';
 import {
   getDrawNotice, getImageTools, isDrawing, isImageGenEnabled, isImageTool, runImageTool,
 } from '@/tools/imageGen';
-import {
-  SEARCH_TOOLS, isSearchEnabled, isSearchTool, runSearchTool,
-} from '@/tools/search';
+import { canSearch, noteSearchUsed } from '@/tools/search';
 import messageStorage from './storage/message';
 import { compactGroupHistory, explicitlyClosed, replyHistory } from './context';
 import { compactTool } from './compactTools';
@@ -31,7 +29,6 @@ function buildTools(groupId: number, srcImgUrl?: string): ToolDef[] {
   const tools = [
     ...MEMORY_TOOLS,
     ...(canDraw ? getImageTools(!!srcImgUrl) : []),
-    ...(isSearchEnabled(groupId) ? SEARCH_TOOLS : []),
   ];
   return botConfig.aiReply.behavior?.compactContext ? tools.map(compactTool) : tools;
 }
@@ -143,6 +140,8 @@ export async function generateGroupReply(
   const srcImgUrl = target?.imgUrl ?? target?.refImgUrl;
 
   let toolCalls = 0;
+  // 主动插话不开启联网搜索，避免额外延迟与额度消耗
+  const enableSearch = !isInitiativeReply && canSearch(groupId);
   // 轮数为 0 时只请求一次文字回复。
   const reply = await getLLMReplyWithTools(
     messages,
@@ -159,12 +158,18 @@ export async function generateGroupReply(
           },
         });
       }
-      if (isSearchTool(name)) return runSearchTool(groupId, name, input);
       return runMemoryTool(groupId, name, input);
     },
     rounds,
     isInitiativeReply,
     `group:${groupId}`,
+    {
+      enableSearch,
+      onSearchUsed: (count) => {
+        toolCalls += count;
+        noteSearchUsed(groupId, count);
+      },
+    },
   );
 
   if (!reply) return null;

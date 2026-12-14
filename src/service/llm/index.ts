@@ -103,6 +103,11 @@ async function postReply(body: object, timeout: number) {
   return ret?.data ?? null;
 }
 
+export interface ReplyToolOptions {
+  enableSearch?: boolean;
+  onSearchUsed?: (count: number) => void;
+}
+
 /**
  * 带工具的回复。工具循环跑在 bot 这边——记忆数据都在本地
  * 每轮携带之前的工具请求和对应结果。
@@ -116,6 +121,7 @@ export async function getLLMReplyWithTools(
   maxRounds: number,
   initiative = false,
   sessionKey?: string,
+  options: ReplyToolOptions = {},
 ): Promise<ChatReply | null> {
   const messages = toDTO(formattedMessage);
   const rounds: ToolRound[] = [];
@@ -133,11 +139,15 @@ export async function getLLMReplyWithTools(
       initiative,
       allowInitiativeSkip,
       ...(canUseTools && tools.length ? { tools } : {}),
+      ...(canUseTools && options.enableSearch ? { enableSearch: true } : {}),
       allowTools: canUseTools,
       ...(rounds.length ? { toolRounds: rounds } : {}),
     }, Math.min(remaining, REPLY_TIMEOUT));
 
     if (!data) return null;
+    if (typeof data.searches === 'number' && Number.isSafeInteger(data.searches) && data.searches > 0) {
+      options.onSearchUsed?.(data.searches);
+    }
     if (data.stopReason !== 'tool_use') return readTextReply(data);
 
     if (!canUseTools) return null;

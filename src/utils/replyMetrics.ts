@@ -16,6 +16,7 @@ function sample(raw: any, round: number) {
   const cached = count(raw?.cached);
   const output = input ? count(raw?.output) : null;
   const reasoning = count(raw?.reasoning);
+  const searches = count(raw?.searches);
   return {
     round,
     outcome: outcomes.has(raw?.outcome) ? String(raw.outcome) : 'unknown',
@@ -23,6 +24,7 @@ function sample(raw: any, round: number) {
     cached: input && cached !== null && cached <= input ? cached : null,
     output,
     reasoning: output !== null && reasoning !== null && reasoning <= output ? reasoning : null,
+    ...(searches ? { searches } : {}),
   };
 }
 

@@ -11,7 +11,6 @@ import { measureTurn, noteDelivery, noteResponse } from '@/utils/replyMetrics';
 import { summarize } from '../scripts/chatStats';
 import { compactTool } from '@/chat/compactTools';
 import { MEMORY_TOOLS } from '@/memory/tools';
-import { SEARCH_TOOLS } from '@/tools/search';
 import { getImageTools } from '@/tools/imageGen';
 import { SessionQueue } from '@/chat/sessionQueue';
 import { generateGroupReply } from '@/chat/generateReply';
@@ -54,13 +53,13 @@ const pacing = { initiative: false, allowSticker: true };
   messages[1].isMentionMe = true;
   messages[6] = formatAssistantMessage('上一轮的答复');
   assert.deepEqual(compactGroupHistory(messages,[last]), messages.slice(1));
-  const full = [...MEMORY_TOOLS, ...SEARCH_TOOLS, ...getImageTools(true)];
+  const full = [...MEMORY_TOOLS, ...getImageTools(true)];
   const before = structuredClone(full);
   const compact = full.map(compactTool);
   const schema = (tools: typeof full) => JSON.stringify(tools, (key,v) => key === 'description' ? undefined : v);
   assert.deepEqual(full,before);
   assert.equal(schema(compact),schema(full));
-  assert.equal(compact.length,5);
+  assert.equal(compact.length,4);
   for (const [i,tool] of compact.entries()) assert.ok(JSON.stringify(tool).length < JSON.stringify(full[i]).length);
   assert.match(compact.find(t=>t.name==='draw_image')!.description,/只请稍等/);
   const other = { ...full[0], name: 'unrecognized' };
@@ -78,7 +77,7 @@ const pacing = { initiative: false, allowSticker: true };
         ] } });
         await Promise.resolve();
         noteResponse({ metrics: { samples: [
-          { outcome: 'text', input: 200, cached: 0, output: 30, reasoning: 12 },
+          { outcome: 'text', input: 200, cached: 0, output: 30, reasoning: 12, searches: 2 },
         ] } });
         noteDelivery('sensitive||[表情: 得意]', true);
       }),
@@ -98,6 +97,7 @@ const pacing = { initiative: false, allowSticker: true };
   const stats = summarize(logged.map((s) => JSON.parse(s.slice('[ChatMetrics] '.length))));
   assert.deepEqual([stats.firstHits, stats.firstMeasured, stats.hits, stats.measured, stats.nonCached], [1, 1, 1, 2, 220]);
   assert.deepEqual([stats.input, stats.output, stats.reasoning, stats.expected, stats.partial, stats.complete], [300, 50, 20, 2, 1, 1]);
+  assert.deepEqual([stats.searches, stats.searchTurns, stats.searchRate], [2, 1, '33.3%']);
   assert.equal(stats.turnsWithoutMetrics, 1);
   assert.deepEqual([stats.stickerRate, stats.avgChars], ['50.0%', 9]);
   console.log('✓ 真实请求按会话隔离，区分首轮、工具、沉默和部分发送，忽略未知缓存，统计不含正文');
@@ -405,17 +405,27 @@ try {
   const tool = { name: 'recall_chat', input_schema: {}, description: 'test' };
   const use = { stopReason: 'tool_use', toolUse: [{ name: tool.name, id: 'a', input: {} }] };
   let executions = 0;
-  mock.method(axios, 'post', async (_url: string, _body: object, options: { timeout: number }) => {
+  let searchCounted = 0;
+  mock.method(axios, 'post', async (_url: string, body: { enableSearch?: boolean }, options: { timeout: number }) => {
     timeouts.push(options.timeout);
-    if (timeouts.length === 1) mock.timers.tick(80000);
-    return { data: timeouts.length === 2 ? { text: 'answer', replyProfile: 'smart' } : use };
+    if (timeouts.length === 1) {
+      assert.equal(body.enableSearch, true);
+      mock.timers.tick(80000);
+    } else {
+      assert.equal(body.enableSearch, undefined);
+    }
+    return { data: timeouts.length === 2 ? { text: 'answer', replyProfile: 'smart', searches: 1 } : use };
   });
   const run = async () => { executions += 1; return 'ok'; };
-  assert.deepEqual(await getLLMReplyWithTools([quoted], undefined, [tool], run, 1), { text: 'answer', replyProfile: 'smart' });
+  assert.deepEqual(await getLLMReplyWithTools([quoted], undefined, [tool], run, 1, false, undefined, {
+    enableSearch: true,
+    onSearchUsed: (n) => { searchCounted += n; },
+  }), { text: 'answer', replyProfile: 'smart' });
   assert.deepEqual(timeouts, [100000, 40000]);
+  assert.equal(searchCounted, 1);
   assert.equal(await getLLMReplyWithTools([quoted], undefined, [tool], run, 0), null);
   assert.equal(executions, 1);
-  console.log('✓ 工具轮共享生成预算，禁用工具时拒绝上游意外调用');
+  console.log('✓ 工具轮共享生成预算，透传 enableSearch 与搜索计数，禁用工具时拒绝上游意外调用');
 
   const recent = new RecentExchanges();
   const question = { role: 'user' as const, userId: 1, isMentionMe: true, message: '[甲]提到我说：买什么键盘？' };
