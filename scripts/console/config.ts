@@ -69,7 +69,7 @@ export const UPSTREAMS: Record<'ai' | 'assistant', UpstreamConfig> = {
       process.env.AI_API_URL
       || `http://127.0.0.1:${aiFallbackEnv.ADMIN_PORT || 9616}`
     ).replace(/\/+$/, ''),
-    token: (process.env.AI_ADMIN_TOKEN || process.env.ADMIN_TOKEN || aiFallbackEnv.ADMIN_TOKEN || '').trim(),
+    token: (process.env.AI_ADMIN_TOKEN || aiFallbackEnv.ADMIN_TOKEN || TOKEN).trim(),
   },
   assistant: {
     id: 'assistant',
@@ -78,12 +78,7 @@ export const UPSTREAMS: Record<'ai' | 'assistant', UpstreamConfig> = {
       process.env.ASSISTANT_API_URL
       || `http://127.0.0.1:${assistantFallbackEnv.ADMIN_PORT || 9617}`
     ).replace(/\/+$/, ''),
-    token: (
-      process.env.ASSISTANT_ADMIN_TOKEN
-      || process.env.ADMIN_TOKEN
-      || assistantFallbackEnv.ADMIN_TOKEN
-      || ''
-    ).trim(),
+    token: (process.env.ASSISTANT_ADMIN_TOKEN || assistantFallbackEnv.ADMIN_TOKEN || TOKEN).trim(),
   },
 };
 
