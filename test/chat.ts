@@ -7,8 +7,7 @@ import { handlePrivateMessage } from '@/chat/private';
 import { sendSegmentedReply } from '@/chat/replySender';
 import { smartBubbles, smartPacing } from '@/chat/smartBubbles';
 import { compactGroupHistory, explicitlyClosed, RecentExchanges } from '@/chat/context';
-import { GroupHistoryBlocks } from '@/chat/groupHistoryBlocks';
-import { measureTurn, noteWindow, noteDelivery, noteResponse } from '@/utils/replyMetrics';
+import { measureTurn, noteDelivery, noteResponse } from '@/utils/replyMetrics';
 import { summarize } from '../scripts/chatStats';
 import { compactTool } from '@/chat/compactTools';
 import { MEMORY_TOOLS } from '@/memory/tools';
@@ -69,47 +68,11 @@ const pacing = { initiative: false, allowSticker: true };
   console.log('✓ 动态窗口保护提问、改口、引用、发图和先前问答，精简工具不改变参数约束');
 }
 {
-  const messages: FormattedMessage[] = Array.from({ length: 48 }, (_, i) => ({
-    role: 'user', userId: 1, message: String(i), isMentionMe: false,
-  }));
-  const blocks = new GroupHistoryBlocks();
-  const first = messages.slice(0, 20);
-  const next = messages.slice(3, 23);
-  assert.equal(blocks.select(1, first, true, 0), first);
-  assert.equal(blocks.select(2, next, true, 1), next);
-  assert.deepEqual(blocks.select(1, next, true, 1), messages.slice(0, 23));
-  assert.deepEqual(blocks.select(1, messages.slice(8, 28), true, 2), messages.slice(0, 28));
-  const rolled = messages.slice(9, 29);
-  assert.equal(blocks.select(1, rolled, true, 3), rolled);
-  assert.equal(first.length, 20);
-  assert.equal(next.length, 20);
-  for (const old of [{ imgUrl: 'image' }, { refImgUrl: 'image' }, { message: '长'.repeat(321) }]) {
-    blocks.select(3, [{ ...first[0], ...old }, ...first.slice(1)], true);
-    assert.equal(blocks.select(3, next, true), next);
-  }
-  const cloned = next.map((m) => ({ ...m }));
-  const gap = [next[0], ...next.slice(2)];
-  for (const input of [cloned, gap, messages.slice(21)]) {
-    blocks.select(4, first, true);
-    assert.equal(blocks.select(4, input, true), input);
-  }
-  blocks.select(5, first, true, 0);
-  assert.equal(blocks.select(5, next, true, 1800000), next);
-  blocks.select(6, first, true);
-  assert.equal(blocks.select(6, next, false), next);
-  assert.equal(blocks.select(6, next, true), next);
-  blocks.select(7, first, true);
-  blocks.clear();
-  assert.equal(blocks.select(7, next, true), next);
-  console.log('✓ 分块只延续同群连续窗口，跨块、超时、图片、长文本、断档、关闭或清理均回退');
-}
-{
   const logged: string[] = [];
   const capture = mock.method(console, 'log', (line: string) => logged.push(line));
   try {
     await Promise.all([
       measureTurn('mention', async () => {
-        noteWindow(true, 3);
         noteResponse({ metrics: { samples: [
           { outcome: 'tool_use', input: 100, cached: 80, output: 20, reasoning: 8, args: 'sensitive' },
         ] } });
@@ -246,9 +209,10 @@ try {
   const history: FormattedMessage[] = [];
   mock.method(storage, 'getGroupChatConversations', () => history.slice(-20));
   mock.method(storage, 'addGroupChatConversations', (_id: number, msg: FormattedMessage) => history.push(msg));
-  const calls: { messages: string[], images: string[], canSkip?: boolean, reply: (text: string, replyProfile?: string) => void }[] = [];
-  mock.method(axios, 'post', (_url: string, body: { messages: FormattedMessage[], allowInitiativeSkip?: boolean }) => new Promise((resolve) => {
+  const calls: { sessionKey?: string, messages: string[], images: string[], canSkip?: boolean, reply: (text: string, replyProfile?: string) => void }[] = [];
+  mock.method(axios, 'post', (_url: string, body: { sessionKey?: string, messages: FormattedMessage[], allowInitiativeSkip?: boolean }) => new Promise((resolve) => {
     calls.push({
+      sessionKey: body.sessionKey,
       canSkip: body.allowInitiativeSkip,
       messages: body.messages.map((item) => item.message),
       images: body.messages.flatMap((item) => (item.imgUrl ? [item.imgUrl] : [])),
@@ -267,6 +231,7 @@ try {
   for (let i = 2; i < 25; i++) await handleGroupMessage(groupEvent(i, 2, false));
   await tick(850);
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].sessionKey, 'group:-100');
   assert.match(calls[0].messages[0], /【本轮提问】.*Q1\?/);
   assert.match(calls[0].messages.at(-3)!, /Q24\?/);
   assert.equal(calls[0].messages.filter((m) => m.includes('Q1?')).length, 1);
@@ -336,18 +301,6 @@ try {
   calls.at(-1)!.reply('知道啦');
   await revised;
   botConfig.aiReply.behavior = undefined;
-  // 未配置时不补旧消息，显式开启才补。
-  const select = mock.method(storage.blocks, 'select');
-  const unset = generateGroupReply(-100, []);
-  calls.at(-1)!.reply('ok');
-  await unset;
-  botConfig.aiReply.behavior = { blockContext: true };
-  const opted = generateGroupReply(-100, []);
-  calls.at(-1)!.reply('ok');
-  await opted;
-  assert.deepEqual(select.mock.calls.map((c) => c.arguments[2]), [false, true]);
-  select.mock.restore();
-  botConfig.aiReply.behavior = undefined;
   const count = calls.length;
   await handleGroupMessage(groupEvent(40));
   await tick(1000);
@@ -369,6 +322,7 @@ try {
   handlePrivateMessage(privateEvent(43));
   await tick();
   assert.equal(calls.length, privateStart + 1);
+  assert.equal(calls.at(-1)!.sessionKey, 'private:3');
   assert.match(calls.at(-1)!.messages.at(-1)!, /Q42/);
   calls.at(-1)!.reply('A42');
   await tick();

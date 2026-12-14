@@ -5,7 +5,6 @@ import { printError } from '@/utils/print';
 import { STICKER_MARK } from '@/utils/msgCode';
 import { backupDateKey, CHAT_BACKUP_DIR } from '@/memory/backup';
 import { CONTEXT_SIZE, RecentExchanges } from '../context';
-import { GroupHistoryBlocks } from '../groupHistoryBlocks';
 
 export { backupDateKey, CHAT_BACKUP_DIR };
 
@@ -28,8 +27,6 @@ function backupTriggerMark(msg: FormattedMessage): string {
 
 export class MessageStorage {
   readonly exchanges = new RecentExchanges();
-
-  readonly blocks = new GroupHistoryBlocks();
 
   constructor(private readonly backupDir = CHAT_BACKUP_DIR) {}
 
@@ -112,7 +109,6 @@ export class MessageStorage {
   /** 清理所有会话缓存 */
   cleanChatConversations() {
     this.exchanges.clear();
-    this.blocks.clear();
     this.privateChatConversations.clear();
     this.groupChatConversations.clear();
   }

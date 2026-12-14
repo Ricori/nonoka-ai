@@ -14,7 +14,7 @@ import { CONTEXT_SIZE } from './context';
 async function processPrivate(userId: number, batch: FormattedMessage[]) {
   if (!botConfig.aiReply.enable) return;
   batch.forEach((message) => messageStorage.addPrivateChatMessage(userId, message));
-  const reply = await getLLMReply(messageStorage.getPrivateChatMessage(userId));
+  const reply = await getLLMReply(messageStorage.getPrivateChatMessage(userId), undefined, `private:${userId}`);
   if (!reply || reply.text.trim() === '[SKIP]') return;
   if (!botConfig.aiReply.enable) {
     noteCancelled();

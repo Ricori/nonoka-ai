@@ -36,7 +36,6 @@ export function summarize(turns: TurnMetrics[]) {
     completeRate: rate(delivery('sent'), expected.length),
     stickerRate: rate(sent.filter((t) => t.sticker).length, sent.length),
     avgChars: sent.length ? +(sent.reduce((s, t) => s + t.chars, 0) / sent.length).toFixed(1) : null,
-    averageExtra: +(turns.reduce((s, t) => s + t.extra, 0) / (turns.length || 1)).toFixed(1),
   };
 }
 
@@ -57,8 +56,7 @@ async function main() {
       if (i < 0) continue;
       try {
         const t = JSON.parse(line.slice(i + marker.length));
-        if (!Array.isArray(t.calls) || !['mention', 'initiative', 'private'].includes(t.mode)
-          || !['off', 'base', 'extended', 'private'].includes(t.window)) throw Error();
+        if (!Array.isArray(t.calls) || !['mention', 'initiative', 'private'].includes(t.mode)) throw Error();
         turns.push(t);
       } catch { malformed += 1; }
     }
@@ -67,7 +65,7 @@ async function main() {
   if (!turns.length) return;
   const groups = new Map<string, TurnMetrics[]>();
   for (const t of turns) {
-    const key = [t.mode, t.window].join(' / ');
+    const key = t.mode;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(t);
   }

@@ -5,13 +5,6 @@ import { measuring, noteResponse } from '@/utils/replyMetrics';
 import { printError } from '@/utils/print';
 import type { FormattedMessage } from '@/types/message';
 
-/**
- * 工具定义的发送策略。
- * - 'lean'：按单轮状态裁剪工具、末轮抽掉 tools，整体下发的 token 最少
- * - 'cache' 保留工具定义，末轮禁止执行工具
- */
-export const PROMPT_LAYOUT: 'lean' | 'cache' = 'lean';
-
 // 单次回复最多等待 100s
 const REPLY_TIMEOUT = 100000;
 // 重排等待时间含网络余量
@@ -47,12 +40,17 @@ function readTextReply(data?: ChatReply | null): ChatReply | null {
   return { text: data.text, replyProfile: data.replyProfile === 'smart' ? 'smart' : undefined };
 }
 
-/** context 为当前群聊环境描述 */
+/** context 为当前群聊环境描述，sessionKey 用于服务端按会话隔离缓存 */
 export async function getLLMReply(
   formattedMessage: FormattedMessage[],
   context?: string,
+  sessionKey?: string,
 ): Promise<ChatReply | null> {
-  const data = await postReply({ messages: toDTO(formattedMessage), context }, REPLY_TIMEOUT);
+  const data = await postReply({
+    messages: toDTO(formattedMessage),
+    context,
+    ...(sessionKey ? { sessionKey } : {}),
+  }, REPLY_TIMEOUT);
   return readTextReply(data);
 }
 
@@ -83,8 +81,6 @@ export interface ToolUse {
   id: string;
   name: string;
   input: unknown;
-  /** 仅在这一轮工具结果回传时保留，不写入历史。 */
-  thoughtSignature?: string;
 }
 
 interface ToolRound {
@@ -119,6 +115,7 @@ export async function getLLMReplyWithTools(
   runTool: ToolRunner,
   maxRounds: number,
   initiative = false,
+  sessionKey?: string,
 ): Promise<ChatReply | null> {
   const messages = toDTO(formattedMessage);
   const rounds: ToolRound[] = [];
@@ -132,10 +129,10 @@ export async function getLLMReplyWithTools(
     const data = await postReply({
       messages,
       context,
+      ...(sessionKey ? { sessionKey } : {}),
       initiative,
       allowInitiativeSkip,
-      // 工具定义可以保留，实际调用仍由轮次限制决定。
-      ...(canUseTools || PROMPT_LAYOUT === 'cache' ? { tools } : {}),
+      ...(canUseTools && tools.length ? { tools } : {}),
       allowTools: canUseTools,
       ...(rounds.length ? { toolRounds: rounds } : {}),
     }, Math.min(remaining, REPLY_TIMEOUT));

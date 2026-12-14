@@ -22,7 +22,6 @@
       "voiceList": [],
       "behavior": {
         "compactContext": false,
-        "blockContext": false,
         "markTargets": false,
         "dynamicDebounce": false,
         "mergePrivate": false,

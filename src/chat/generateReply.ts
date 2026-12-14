@@ -1,5 +1,5 @@
 import {
-  getLLMReplyWithTools, PROMPT_LAYOUT, type ChatReply, type ToolDef,
+  getLLMReplyWithTools, type ChatReply, type ToolDef,
 } from '@/service/llm';
 import bot from '@/bot';
 import { botConfig } from '@/config';
@@ -14,7 +14,6 @@ import {
 import {
   SEARCH_TOOLS, isSearchEnabled, isSearchTool, runSearchTool,
 } from '@/tools/search';
-import { noteWindow } from '@/utils/replyMetrics';
 import messageStorage from './storage/message';
 import { compactGroupHistory, explicitlyClosed, replyHistory } from './context';
 import { compactTool } from './compactTools';
@@ -25,21 +24,13 @@ import {
   formatInitiativePromptMessage, formatUserMemoryPromptMessage,
 } from './format';
 
-/**
- * 要下发的工具集。
- *
- * lean 编排按「还在画」「没底图」这类单轮状态裁剪，少发的 token 直接省下来；
- * cache 编排只按群配置分，因为工具定义排在 system 前面、一变就连整段人设一起作废
- * （实测主动插话抽掉 tools 那次，人设 7916 token 原样重写一遍）。
- * 裁剪不下发时，临时状态由 runImageTool / runSearchTool 兜底拒绝，每条出口都返回给模型看的理由
- */
+/** 按群配置与当前状态组装本轮可用工具集，不重复下发暂不可用的绘图工具 */
 function buildTools(groupId: number, srcImgUrl?: string): ToolDef[] {
-  const lean = PROMPT_LAYOUT === 'lean';
   // 还在画的这一轮不给画图工具——不该排队画第二张
-  const canDraw = isImageGenEnabled(groupId) && !(lean && isDrawing(groupId));
+  const canDraw = isImageGenEnabled(groupId) && !isDrawing(groupId);
   const tools = [
     ...MEMORY_TOOLS,
-    ...(canDraw ? getImageTools(!lean || !!srcImgUrl) : []),
+    ...(canDraw ? getImageTools(!!srcImgUrl) : []),
     ...(isSearchEnabled(groupId) ? SEARCH_TOOLS : []),
   ];
   return botConfig.aiReply.behavior?.compactContext ? tools.map(compactTool) : tools;
@@ -118,18 +109,11 @@ export async function generateGroupReply(
   );
   const userMemoryPrompt = formatUserMemoryPromptMessage(userMemoryContext, marked, compact);
 
-  // 档案行接在会话历史之后：稳定内容在前、易变内容在后，缓存前缀才不会被顶掉
+  // 档案行接在会话历史之后：稳定内容在前、易变内容在后
   const previous = behavior?.recentExchanges ? messageStorage.exchanges.recall(groupId, targets, history) : [];
-  const blocksEnabled = behavior?.blockContext === true;
-  const selected = messageStorage.blocks.select(
-    groupId,
-    promptHistory,
-    blocksEnabled && !previous.length && targets.every((m) => window.includes(m)),
-  );
-  noteWindow(blocksEnabled, selected.length - promptHistory.length);
   const messages = [
     ...previous,
-    ...selected.map((m) => (marked && targets.includes(m)
+    ...promptHistory.map((m) => (marked && targets.includes(m)
       ? { ...m, message: `【本轮提问】${m.message}`, imgUrl: m.imgUrl ?? m.refImgUrl }
       : m)),
     ...(userMemoryPrompt ? [userMemoryPrompt] : []),
@@ -180,6 +164,7 @@ export async function generateGroupReply(
     },
     rounds,
     isInitiativeReply,
+    `group:${groupId}`,
   );
 
   if (!reply) return null;

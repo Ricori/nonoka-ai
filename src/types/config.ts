@@ -38,8 +38,6 @@ export interface BotConfig {
     /** 未开启的实验保持原有消息编排，队列与发送确认始终生效。 */
     behavior?: {
       compactContext?: boolean;
-      /** 默认关闭。设为 true 让相邻请求沿用历史起点，仅在线路能命中缓存时有收益。 */
-      blockContext?: boolean;
       markTargets?: boolean;
       dynamicDebounce?: boolean;
       mergePrivate?: boolean;
