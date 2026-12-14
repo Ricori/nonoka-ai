@@ -103,6 +103,11 @@
       <button id="saveConfig" class="primary">保存并生效</button>
     </div>
     <div class="row"><label class="lbl">启用总开关</label><input type="checkbox" id="aiEnable"></div>
+    <div class="row">
+      <label class="lbl" for="aiBlockContext">分块滑动窗口</label>
+      <input type="checkbox" id="aiBlockContext" aria-describedby="blockContextHint">
+      <span class="hint" id="blockContextHint">同群连续聊天时最多多保留 8 条旧消息，合计不超过 320 字。默认关闭，是否省钱取决于当前线路的缓存。关闭后恢复普通窗口，不清空聊天记录。</span>
+    </div>
     <div class="row"><label class="lbl">黑名单群号</label><input type="text" id="aiBlackList" placeholder="用逗号分隔，黑名单内的群不触发回复"></div>
     <div class="row"><label class="lbl">主动发言群号</label><input type="text" id="aiInitiativeList" placeholder="用逗号分隔，同时开启该群记忆抽取与巩固"></div>
     <div class="row"><label class="lbl">语音回复群号</label><input type="text" id="aiVoiceList" placeholder="用逗号分隔，开启后优先发 TTS 语音"></div>
@@ -199,7 +204,7 @@
   let currentUser = null;
   let blocked = new Set();
   let groups = [];
-  let aiConfig = { enable: true, blackList: [], initiativeList: [], voiceList: [] };
+  let aiConfig = { enable: true, blockContext: false, blackList: [], initiativeList: [], voiceList: [] };
 
   function api(pathname, opts) {
     const url = pathname + (pathname.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
@@ -265,11 +270,13 @@
     const ar = cfg.botConfig.aiReply;
     aiConfig = {
       enable: !!ar.enable,
+      blockContext: ar.behavior?.blockContext === true,
       blackList: ar.blackList || [],
       initiativeList: ar.initiativeList || [],
       voiceList: ar.voiceList || [],
     };
     document.getElementById('aiEnable').checked = aiConfig.enable;
+    document.getElementById('aiBlockContext').checked = aiConfig.blockContext;
     document.getElementById('aiBlackList').value = aiConfig.blackList.join(',');
     document.getElementById('aiInitiativeList').value = aiConfig.initiativeList.join(',');
     document.getElementById('aiVoiceList').value = aiConfig.voiceList.join(',');
@@ -281,6 +288,7 @@
       botConfig: {
         aiReply: {
           enable: document.getElementById('aiEnable').checked,
+          behavior: { blockContext: document.getElementById('aiBlockContext').checked },
           blackList: parseNumList(document.getElementById('aiBlackList').value),
           initiativeList: parseNumList(document.getElementById('aiInitiativeList').value),
           voiceList: parseNumList(document.getElementById('aiVoiceList').value),

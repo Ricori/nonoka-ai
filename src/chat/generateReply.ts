@@ -120,7 +120,7 @@ export async function generateGroupReply(
 
   // 档案行接在会话历史之后：稳定内容在前、易变内容在后，缓存前缀才不会被顶掉
   const previous = behavior?.recentExchanges ? messageStorage.exchanges.recall(groupId, targets, history) : [];
-  const blocksEnabled = behavior?.blockContext !== false;
+  const blocksEnabled = behavior?.blockContext === true;
   const selected = messageStorage.blocks.select(
     groupId,
     promptHistory,

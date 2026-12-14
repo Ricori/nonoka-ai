@@ -11,7 +11,7 @@ import { printLog } from '@/utils/print';
 
 // 聊天备份导入记忆检索索引，跑完再接消息，避免定时巩固读到旧索引
 ingestOnStartup();
-printLog(`[ReplyStats] version=1 blocks=${botConfig.aiReply.behavior?.blockContext !== false}`);
+printLog(`[ReplyStats] version=1 blocks=${botConfig.aiReply.behavior?.blockContext === true}`);
 
 // 定时任务
 scheduler.loadJob([

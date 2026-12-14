@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { FormattedMessage } from '@/types/message';
 import { printError } from '@/utils/print';
+import { STICKER_MARK } from '@/utils/msgCode';
 import { backupDateKey, CHAT_BACKUP_DIR } from '@/memory/backup';
 import { CONTEXT_SIZE, RecentExchanges } from '../context';
 import { GroupHistoryBlocks } from '../groupHistoryBlocks';
@@ -79,7 +80,7 @@ export class MessageStorage {
     history.push(msg);
     if (msg.role === 'assistant') {
       const wait = this.stickerWait.get(history) ?? 0;
-      if (msg.message.includes('[表情]')) this.stickerWait.set(history, 2);
+      if (msg.message.search(STICKER_MARK) >= 0) this.stickerWait.set(history, 2);
       else if (wait) this.stickerWait.set(history, wait - 1);
     }
 

@@ -14,6 +14,7 @@ import messageStorage from './storage/message';
 import { formatMessage } from './format';
 import { sendSegmentedReply, type SmartPacing } from './replySender';
 import { smartPacing } from './smartBubbles';
+import { dropStickerPlaceholder } from './stickerMap';
 import { GroupReplyTrigger } from './trigger';
 import { generateGroupReply } from './generateReply';
 import { SessionQueue } from './sessionQueue';
@@ -134,7 +135,7 @@ class GroupChatHandler {
   }
 
   private async sendVoice(groupId: number, text: string, pacing?: SmartPacing): Promise<string> {
-    const message = text.replace(/\[表情[:：]\s*(.*?)\]/g, '').replace(/\|\|/g, ' ').trim();
+    const message = dropStickerPlaceholder(text).replace(/\[表情[:：]\s*(.*?)\]/g, '').replace(/\|\|/g, ' ').trim();
     const send = (msg: string) => bot.sendGroupMsg(groupId, msg);
     if (!message) return sendSegmentedReply(text, send, pacing, noteDelivery);
 

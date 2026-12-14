@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { STICKER_MARK } from './msgCode';
 import { printLog } from './print';
 
 type Mode = 'mention' | 'initiative' | 'private';
@@ -66,9 +67,9 @@ export function noteDelivery(sent: string, partial = false) {
   if (!turn) return;
   turn.delivery = sent ? 'sent' : 'failed';
   if (sent && partial) turn.delivery = 'partial';
-  turn.chars = [...sent.replace(/\[表情\]|\|\||\s/g, '')].length;
+  turn.chars = [...sent.replace(STICKER_MARK, '').replace(/\|\||\s/g, '')].length;
   turn.bubbles = sent ? sent.split('||').length : 0;
-  turn.sticker = sent.includes('[表情]');
+  turn.sticker = sent.search(STICKER_MARK) >= 0;
 }
 
 export function noteCancelled() {

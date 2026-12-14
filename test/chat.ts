@@ -117,7 +117,7 @@ const pacing = { initiative: false, allowSticker: true };
         noteResponse({ metrics: { samples: [
           { outcome: 'text', input: 200, cached: 0, output: 30, reasoning: 12 },
         ] } });
-        noteDelivery('sensitive||[表情]', true);
+        noteDelivery('sensitive||[表情: 得意]', true);
       }),
       measureTurn('initiative', async () => {
         noteResponse({ metrics: { model: 'sensitive', samples: [{ outcome: 'allowed_skip', input: 0, cached: 0 }] } });
@@ -136,6 +136,7 @@ const pacing = { initiative: false, allowSticker: true };
   assert.deepEqual([stats.firstHits, stats.firstMeasured, stats.hits, stats.measured, stats.nonCached], [1, 1, 1, 2, 220]);
   assert.deepEqual([stats.input, stats.output, stats.reasoning, stats.expected, stats.partial, stats.complete], [300, 50, 20, 2, 1, 1]);
   assert.equal(stats.turnsWithoutMetrics, 1);
+  assert.deepEqual([stats.stickerRate, stats.avgChars], ['50.0%', 9]);
   console.log('✓ 真实请求按会话隔离，区分首轮、工具、沉默和部分发送，忽略未知缓存，统计不含正文');
 }
 const longText = '才不要呢 乃乃香可是随时都能当可靠前辈的人 才不当妹妹';
@@ -201,7 +202,7 @@ try {
   });
   assert.equal(fs.readFileSync(path.join(dir, '1_20261101.txt'), 'utf8'), '[0][被动][工具 1]hello\n [2]continuation\n');
   assert.equal(fs.readdirSync(dir).length, 8);
-  store.addPrivateChatMessage(1, formatAssistantMessage('收到||[表情]'));
+  store.addPrivateChatMessage(1, formatAssistantMessage('收到||[表情: 得意]'));
   assert.equal(store.canSendSticker('private', 1), false);
   assert.equal(store.canSendSticker('private', 2), true);
   assert.equal(store.canSendSticker('group', 1), true);
@@ -335,6 +336,18 @@ try {
   calls.at(-1)!.reply('知道啦');
   await revised;
   botConfig.aiReply.behavior = undefined;
+  // 未配置时不补旧消息，显式开启才补。
+  const select = mock.method(storage.blocks, 'select');
+  const unset = generateGroupReply(-100, []);
+  calls.at(-1)!.reply('ok');
+  await unset;
+  botConfig.aiReply.behavior = { blockContext: true };
+  const opted = generateGroupReply(-100, []);
+  calls.at(-1)!.reply('ok');
+  await opted;
+  assert.deepEqual(select.mock.calls.map((c) => c.arguments[2]), [false, true]);
+  select.mock.restore();
+  botConfig.aiReply.behavior = undefined;
   const count = calls.length;
   await handleGroupMessage(groupEvent(40));
   await tick(1000);
@@ -401,11 +414,28 @@ try {
   const withSticker = sendSegmentedReply('好的 || [表情: 得意]', async () => 1, pacing);
   await tick();
   await tick(4000);
-  assert.equal(await withSticker, '好的||[表情]');
+  assert.equal(await withSticker, '好的||[表情: 得意]');
   const failedSticker = sendSegmentedReply('好的 || [表情: 得意]', async (m) => (m === '好的' ? 1 : undefined), pacing);
   await tick();
   await tick(4000);
   assert.equal(await failedSticker, '好的');
+  // 原有发送方式同样保留名字，被随机丢弃的表情不记录。
+  for (const [roll, saved] of [[0.9, '好的||[表情: 观察]'], [0.1, '好的']] as const) {
+    const random = mock.method(Math, 'random', () => roll);
+    const plain = sendSegmentedReply('好的||[表情: 观察]', async () => 1);
+    await tick();
+    await tick(4000);
+    assert.equal(await plain, saved);
+    random.mock.restore();
+  }
+  for (const mode of [pacing, undefined]) {
+    const bodies: string[] = [];
+    const literal = sendSegmentedReply('好的 || [表情]', async (m) => bodies.push(m), mode);
+    await tick();
+    await tick(4000);
+    assert.equal(await literal, '好的');
+    assert.deepEqual(bodies, ['好的']);
+  }
   console.log('✓ 群聊和私聊按标记自动分句，不多调模型，表情只记录成功回执');
 
   const partial = sendSegmentedReply('one||two||three', async (m) => (m === 'one' ? 0 : undefined));

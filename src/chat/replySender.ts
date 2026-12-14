@@ -1,6 +1,6 @@
 import { calculateTypingDelay, sleep } from '@/utils/function';
-import { transformCQCodes } from '@/utils/msgCode';
-import { processStickerTag } from './stickerMap';
+import { STICKER_MARK, transformCQCodes } from '@/utils/msgCode';
+import { dropStickerPlaceholder, processStickerTag, stickerLabel } from './stickerMap';
 import { smartBubbles, type SmartPacing } from './smartBubbles';
 
 export type { SmartPacing } from './smartBubbles';
@@ -13,11 +13,12 @@ export async function sendSegmentedReply(
   onDelivery?: (sent: string, partial: boolean) => void,
 ) {
   const sent: string[] = [];
-  const messages = pacing ? smartBubbles(text, pacing)
-    : text.split('||').map((part) => processStickerTag(part).trim()).filter(Boolean);
+  const body = dropStickerPlaceholder(text);
+  const messages = pacing ? smartBubbles(body, pacing)
+    : body.split('||').map((part) => processStickerTag(part).trim()).filter(Boolean);
   for (const msg of messages) {
-    const visible = transformCQCodes(msg, (cq) => (cq.type === 'image' ? '[表情]' : ''));
-    if (sent.length) await sleep(Math.min(3500, calculateTypingDelay(visible)));
+    const visible = transformCQCodes(msg, (cq) => (cq.type === 'image' ? stickerLabel(cq.data.get('file')) : ''));
+    if (sent.length) await sleep(Math.min(3500, calculateTypingDelay(visible.replace(STICKER_MARK, '[表情]'))));
     if (await send(msg) === undefined) break;
     sent.push(visible);
   }

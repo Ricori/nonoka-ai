@@ -68,6 +68,9 @@ export class CQCode {
   }
 }
 
+/** 会话文本里的表情标记，带不带表情名都算。仅用于 replace 和 search。 */
+export const STICKER_MARK = /\[表情(?:[:：][^\]\n]*)?\]/g;
+
 /** CQ码的统一匹配正则（本文件是CQ码解析的唯一入口，请勿在其他文件手写CQ正则） */
 const CQ_CODE_SOURCE = /\[CQ:([^,[\]]+)((?:,[^,=[\]]+=[^,[\]]*)*)\]/.source;
 
