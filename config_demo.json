@@ -21,12 +21,12 @@
       "initiativeList": [],
       "voiceList": [],
       "behavior": {
-        "compactContext": false,
-        "markTargets": false,
-        "dynamicDebounce": false,
-        "mergePrivate": false,
+        "compactContext": true,
+        "markTargets": true,
+        "dynamicDebounce": true,
+        "mergePrivate": true,
         "recentExchanges": false,
-        "allowInitiativeSkip": false
+        "allowInitiativeSkip": true
       },
       "memory": {
         "groupScopedAutoMemory": false,
