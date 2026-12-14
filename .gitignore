@@ -36,3 +36,6 @@ CLAUDE.md
 
 # Docs
 docs/
+
+# Local SSH keys
+.ssh/
