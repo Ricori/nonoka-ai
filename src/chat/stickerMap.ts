@@ -25,6 +25,12 @@ const STICKER_MAP: Record<string, string> = {
 // 匹配 [表情: 关键词] 格式
 const regex = /\[表情:\s*(.*?)\]/g;
 
+export function stickerCode(keyword: string): string {
+  if (!Object.hasOwn(STICKER_MAP, keyword)) return '';
+  const picPath = path.resolve(STICKER_DIR, STICKER_MAP[keyword]);
+  return getImgCode(`file:///${picPath.replace(/\\/g, '/')}`, true);
+}
+
 /**
  * 转换表情标签文本
  */
@@ -35,13 +41,6 @@ export function processStickerTag(text: string): string {
       return '';
     }
 
-    const imgName = STICKER_MAP[keyword.trim()];
-    if (imgName) {
-      const picPath = path.resolve(STICKER_DIR, imgName);
-      const fileUri = `file:///${picPath.replace(/\\/g, '/')}`;
-      return getImgCode(fileUri, true);
-    }
-    // 如果没找到对应的图就返回或空
-    return '';
+    return stickerCode(keyword.trim());
   });
 }

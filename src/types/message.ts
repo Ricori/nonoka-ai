@@ -1,4 +1,7 @@
 export interface FormattedMessage {
+  /** OneBot 消息 ID 和毫秒时间戳，只用于本地会话调度与备份 */
+  messageId?: number;
+  timestamp?: number;
   /** 消息角色 */
   role: 'user' | 'assistant';
   /** 消息的userId */

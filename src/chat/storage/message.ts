@@ -3,11 +3,10 @@ import path from 'path';
 import type { FormattedMessage } from '@/types/message';
 import { printError } from '@/utils/print';
 import { backupDateKey, CHAT_BACKUP_DIR } from '@/memory/backup';
+import { CONTEXT_SIZE, RecentExchanges } from '../context';
+import { GroupHistoryBlocks } from '../groupHistoryBlocks';
 
 export { backupDateKey, CHAT_BACKUP_DIR };
-
-const MAX_MESSAGE_CONTEXT_COUNT = 20;
-const CHAT_HISTORY_TRIM_BATCH_SIZE = 20;
 
 /**
  * bot 自己的发言在备份日志里额外标注触发方式、工具调用次数与点名注入条数：
@@ -26,24 +25,41 @@ function backupTriggerMark(msg: FormattedMessage): string {
   return marks.join('');
 }
 
-class MessageStorage {
+export class MessageStorage {
+  readonly exchanges = new RecentExchanges();
+
+  readonly blocks = new GroupHistoryBlocks();
+
+  constructor(private readonly backupDir = CHAT_BACKUP_DIR) {}
+
   /** 私聊消息对话记录 (key: qq) */
   private privateChatConversations = new Map<number, FormattedMessage[]>();
 
   /** 群消息对话记录  (key: groupId) */
   private groupChatConversations = new Map<number, FormattedMessage[]>();
 
-  /** 获取传给模型的最近上下文，最多 20 条 */
-  private getRecentContext(history: FormattedMessage[]): FormattedMessage[] {
-    return history.slice(-MAX_MESSAGE_CONTEXT_COUNT);
+  // 跟随会话数组的生命周期。即使群友刷屏挤掉了旧回复，也要等两次实际回复。
+  private stickerWait = new WeakMap<FormattedMessage[], number>();
+
+  canSendSticker(kind: 'group' | 'private', id: number) {
+    const messages = (kind === 'group' ? this.groupChatConversations : this.privateChatConversations).get(id);
+    return !messages || !this.stickerWait.get(messages);
   }
 
-  /** 将群聊裁掉的消息追加备份到当日文件，不覆盖已有内容 */
-  private async backupGroupHistory(groupId: number, messages: FormattedMessage[]) {
+  /** 获取传给模型的最近上下文，最多 20 条 */
+  private getRecentContext(history: FormattedMessage[]): FormattedMessage[] {
+    return history.slice(-CONTEXT_SIZE);
+  }
+
+  /** 单条顺序追加，清缓存或重启不需要再补写尾部。续行缩进防止被解析为新消息。 */
+  private backupGroupMessage(groupId: number, msg: FormattedMessage) {
+    const day = backupDateKey(new Date(Number.isFinite(msg.timestamp) ? msg.timestamp! : Date.now()));
+    const file = path.join(this.backupDir, `${groupId}_${day}.txt`);
+    const body = msg.message.replace(/\r\n?|\n/g, '\n ');
+    const line = `[${msg.userId}]${backupTriggerMark(msg)}${body}\n`;
     try {
-      const file = path.join(CHAT_BACKUP_DIR, `${groupId}_${backupDateKey()}.txt`);
-      const lines = `${messages.map((m) => `[${m.userId}]${backupTriggerMark(m)}${m.message}`).join('\n')}\n`;
-      await fs.promises.appendFile(file, lines, 'utf-8');
+      if (!fs.existsSync(this.backupDir)) fs.mkdirSync(this.backupDir, { recursive: true });
+      fs.appendFileSync(file, line, 'utf8');
     } catch (e) {
       printError('[MessageStorage] 备份群聊记录失败', e);
     }
@@ -61,14 +77,13 @@ class MessageStorage {
     const history = store.get(key)!;
 
     history.push(msg);
-
-    if (history.length >= MAX_MESSAGE_CONTEXT_COUNT + CHAT_HISTORY_TRIM_BATCH_SIZE) {
-      // 裁掉哪一批就备份哪一批，备份与裁剪共用同一阈值和消息快照
-      const trimmedMessages = history.splice(0, CHAT_HISTORY_TRIM_BATCH_SIZE);
-      if (store === this.groupChatConversations) {
-        this.backupGroupHistory(key, trimmedMessages);
-      }
+    if (msg.role === 'assistant') {
+      const wait = this.stickerWait.get(history) ?? 0;
+      if (msg.message.includes('[表情]')) this.stickerWait.set(history, 2);
+      else if (wait) this.stickerWait.set(history, wait - 1);
     }
+
+    if (history.length > CONTEXT_SIZE) history.shift();
   }
 
   /** 添加某qq私聊会话记录 */
@@ -83,6 +98,7 @@ class MessageStorage {
 
   /** 添加某群会话记录 */
   addGroupChatConversations(groupId: number, msg: FormattedMessage) {
+    this.backupGroupMessage(groupId, msg);
     this.appendChatMessage(this.groupChatConversations, groupId, msg);
   }
 
@@ -94,6 +110,8 @@ class MessageStorage {
 
   /** 清理所有会话缓存 */
   cleanChatConversations() {
+    this.exchanges.clear();
+    this.blocks.clear();
     this.privateChatConversations.clear();
     this.groupChatConversations.clear();
   }

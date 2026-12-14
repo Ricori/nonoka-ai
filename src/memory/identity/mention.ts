@@ -2,7 +2,7 @@ import type { FormattedMessage } from '@/types/message';
 import memoryStore from '../store';
 import aliasIndex from './aliasIndex';
 
-/** 认人时往回看几条群友发言：bot 有 3.5s 防抖，等它开口时问句往往已经被后续消息挤下去了 */
+/** 最近发言中优先匹配本轮需要回应的消息 */
 const MENTION_SCAN_COUNT = 5;
 
 /** 一次最多额外注入几个被提到的人的档案 */

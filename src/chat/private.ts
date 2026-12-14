@@ -1,35 +1,45 @@
 import bot from '@/bot';
 import { botConfig } from '@/config';
 import { PrivateMessageData } from '@/types/event';
+import type { FormattedMessage } from '@/types/message';
 import { getLLMReply } from '@/service/llm';
+import { measureTurn, noteCancelled, noteDelivery } from '@/utils/replyMetrics';
 import messageStorage from './storage/message';
 import { sendSegmentedReply } from './replySender';
+import { smartPacing } from './smartBubbles';
 import { formatAssistantMessage, formatMessage } from './format';
+import { SessionQueue } from './sessionQueue';
+import { CONTEXT_SIZE } from './context';
 
-/** 处理私聊消息并分段回复 */
-export async function handlePrivateMessage(data: PrivateMessageData) {
+async function processPrivate(userId: number, batch: FormattedMessage[]) {
   if (!botConfig.aiReply.enable) return;
+  batch.forEach((message) => messageStorage.addPrivateChatMessage(userId, message));
+  const reply = await getLLMReply(messageStorage.getPrivateChatMessage(userId));
+  if (!reply || reply.text.trim() === '[SKIP]') return;
+  if (!botConfig.aiReply.enable) {
+    noteCancelled();
+    return;
+  }
+  const pacing = reply.replyProfile === 'smart'
+    ? smartPacing(batch.map((m) => m.message), messageStorage.canSendSticker('private', userId)) : undefined;
+  const sent = await sendSegmentedReply(reply.text, (msg) => bot.sendPrivateMsg(userId, msg), pacing, noteDelivery);
+  if (sent) messageStorage.addPrivateChatMessage(userId, formatAssistantMessage(sent));
+}
 
-  const {
-    message, user_id: userId, self_id: selfId, sender,
-  } = data;
-  const nickName = sender.nickname || `${userId}`;
+const replies = new SessionQueue<FormattedMessage>(
+  (id, batch) => measureTurn('private', () => processPrivate(id, batch)),
+  1500,
+  () => (botConfig.aiReply.behavior?.mergePrivate ? CONTEXT_SIZE : 1),
+);
 
-  const formattedMessage = formatMessage({
-    selfId,
-    userId,
-    nickName,
-    rawMessage: message,
+export function handlePrivateMessage(data: PrivateMessageData) {
+  if (!botConfig.aiReply.enable) return;
+  const message = formatMessage({
+    selfId: data.self_id,
+    userId: data.user_id,
+    nickName: data.sender.nickname || String(data.user_id),
+    rawMessage: data.message,
     cleanImage: false,
   });
-
-  messageStorage.addPrivateChatMessage(userId, formattedMessage);
-  const history = messageStorage.getPrivateChatMessage(userId);
-  const aiReplyText = await getLLMReply(history);
-
-  if (aiReplyText) {
-    const aiReplyMessageParam = formatAssistantMessage(aiReplyText);
-    messageStorage.addPrivateChatMessage(userId, aiReplyMessageParam);
-    await sendSegmentedReply(aiReplyText, (msg) => bot.sendPrivateMsg(userId, msg));
-  }
+  replies.enqueue(data.user_id, message, botConfig.aiReply.behavior?.mergePrivate ? 450 : 0);
 }

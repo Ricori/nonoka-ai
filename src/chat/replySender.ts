@@ -1,19 +1,27 @@
 import { calculateTypingDelay, sleep } from '@/utils/function';
+import { transformCQCodes } from '@/utils/msgCode';
 import { processStickerTag } from './stickerMap';
+import { smartBubbles, type SmartPacing } from './smartBubbles';
 
-/** 处理表情标签，按 '||' 分段并模拟打字延迟逐条发送 AI 回复文本（群聊/私聊共用） */
-export async function sendSegmentedReply(aiReplyText: string, send: (msg: string) => void) {
-  const messages = processStickerTag(aiReplyText)
-    .split('||')
-    .map((msg) => msg.trim())
-    .filter((msg) => msg.length > 0);
+export type { SmartPacing } from './smartBubbles';
 
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    if (i > 0) {
-      const delay = calculateTypingDelay(msg);
-      await sleep(delay);
-    }
-    send(msg);
+/** 按顺序等 OneBot 回执。失败时只返回已确认的前缀，历史不保存本地表情文件路径。 */
+export async function sendSegmentedReply(
+  text: string,
+  send: (msg: string) => Promise<number | undefined>,
+  pacing?: SmartPacing,
+  onDelivery?: (sent: string, partial: boolean) => void,
+) {
+  const sent: string[] = [];
+  const messages = pacing ? smartBubbles(text, pacing)
+    : text.split('||').map((part) => processStickerTag(part).trim()).filter(Boolean);
+  for (const msg of messages) {
+    const visible = transformCQCodes(msg, (cq) => (cq.type === 'image' ? '[表情]' : ''));
+    if (sent.length) await sleep(Math.min(3500, calculateTypingDelay(visible)));
+    if (await send(msg) === undefined) break;
+    sent.push(visible);
   }
+  const confirmed = sent.join('||');
+  onDelivery?.(confirmed, sent.length < messages.length);
+  return confirmed;
 }

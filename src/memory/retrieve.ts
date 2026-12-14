@@ -6,7 +6,7 @@ import {
   segment, stripSpeakerPrefix, weightedTerms, type WeightedTerm,
 } from './segment';
 import { searchSimilar, syncVectorModel } from './vector';
-import { HISTORY_DAYS, usableMemorySql } from './policy';
+import { HISTORY_DAYS, memoryVisibility, usableMemorySql } from './policy';
 import { hasRecallContent, termCoverage, windowLineScore } from './relevance';
 
 /**
@@ -445,11 +445,9 @@ export async function recallChat(
 
 // ========== 记忆条目 ==========
 
-function memoryFilter(aboutUserIds?: number[]) {
-  // 用户档案按 QQ 号跨群共享；memory.group_id 只记录最初来源群，不控制可见性。
-  const where = [usableMemorySql()];
-  const params: number[] = [];
-
+function memoryFilter(groupId: number, aboutUserIds?: number[]) {
+  const { where: visibility, params } = memoryVisibility(groupId);
+  const where = [usableMemorySql(), visibility];
   if (aboutUserIds?.length) {
     where.push("m.scope = 'user'", `m.owner_id IN (${placeholders(aboutUserIds.length)})`);
     params.push(...aboutUserIds);
@@ -457,8 +455,8 @@ function memoryFilter(aboutUserIds?: number[]) {
   return { where: where.join(' AND '), params };
 }
 
-function literalMemoryLists(db: MemoryDatabase, query: string, keywords: string[], aboutUserIds?: number[]): RankedList[] {
-  const { where, params } = memoryFilter(aboutUserIds);
+function literalMemoryLists(db: MemoryDatabase, groupId: number, query: string, keywords: string[], aboutUserIds?: number[]): RankedList[] {
+  const { where, params } = memoryFilter(groupId, aboutUserIds);
   const stmt = db.prepare(`
     SELECT m.id FROM memory_fts f CROSS JOIN memory m ON m.id = f.rowid
     WHERE f.memory_fts MATCH ? AND ${where}
@@ -483,8 +481,8 @@ function literalMemoryLists(db: MemoryDatabase, query: string, keywords: string[
  * 而存的是「爱发表情包」「脸盲严重」这种具体事实，字面对不上、
  * 向量也未必够近——但这类问句本来就该直接把档案端出来，不该空手而归
  */
-function fallbackMemories(db: MemoryDatabase, aboutUserIds: number[], limit: number): MemoryHit[] {
-  const { where, params } = memoryFilter(aboutUserIds);
+function fallbackMemories(db: MemoryDatabase, groupId: number, aboutUserIds: number[], limit: number): MemoryHit[] {
+  const { where, params } = memoryFilter(groupId, aboutUserIds);
   const rows = db.prepare(`
     SELECT m.id, m.scope, m.owner_id, m.kind, m.text, m.confidence, m.source
     FROM memory m WHERE ${where}
@@ -503,14 +501,14 @@ function fallbackMemories(db: MemoryDatabase, aboutUserIds: number[], limit: num
 }
 
 /** 指定这几个人可见的全部记忆 id，用来把向量检索的范围先收窄 */
-function ownedMemoryIds(db: MemoryDatabase, aboutUserIds?: number[]): Set<number> {
-  const { where, params } = memoryFilter(aboutUserIds);
+function ownedMemoryIds(db: MemoryDatabase, groupId: number, aboutUserIds?: number[]): Set<number> {
+  const { where, params } = memoryFilter(groupId, aboutUserIds);
   const rows = db.prepare(`SELECT m.id FROM memory m WHERE ${where}`).all(...params) as { id: number }[];
   return new Set(rows.map((r) => r.id));
 }
 
-function fetchMemories(db: MemoryDatabase, ids: number[], aboutUserIds?: number[]) {
-  const { where, params } = memoryFilter(aboutUserIds);
+function fetchMemories(db: MemoryDatabase, groupId: number, ids: number[], aboutUserIds?: number[]) {
+  const { where, params } = memoryFilter(groupId, aboutUserIds);
   const rows = db.prepare(`
     SELECT m.id, m.scope, m.owner_id, m.kind, m.text, m.confidence, m.source
     FROM memory m WHERE m.id IN (${placeholders(ids.length)}) AND ${where}
@@ -529,18 +527,18 @@ function fetchMemories(db: MemoryDatabase, ids: number[], aboutUserIds?: number[
 
 /** 在记忆库里混合检索。aboutUserIds 是硬过滤，问谁就只翻谁的档案 */
 export async function recallMemory(
-  _groupId: number,
+  groupId: number,
   opts: RecallMemoryOptions,
   db: MemoryDatabase = getMemoryDb(),
 ): Promise<MemoryHit[]> {
   const { query, aboutUserIds, limit = DEFAULT_LIMIT } = opts;
   const terms = searchTerms(query, opts.keywords);
 
-  const literal = literalMemoryLists(db, query, opts.keywords ?? [], aboutUserIds);
+  const literal = literalMemoryLists(db, groupId, query, opts.keywords ?? [], aboutUserIds);
   const vec = await resolveQueryVec(db, opts);
   // 指定了人就把向量检索的范围先收到这些人的条目上，
   // 否则 top-30 会被别人的记忆占满，过滤完一条不剩
-  const allow = ownedMemoryIds(db, aboutUserIds);
+  const allow = ownedMemoryIds(db, groupId, aboutUserIds);
   const semantic = vec
     ? searchSimilar(db, 'memory', vec, CANDIDATE_LIMIT, allow)
       .filter((h, rank) => h.score >= (opts.minSimilarity ?? MIN_SIMILARITY)
@@ -551,7 +549,7 @@ export async function recallMemory(
 
   const scores = rrfFuse([...literal, { ids: semantic }]);
   // 详情再做一次有效性检查，避免候选计算期间发生更新。
-  const found = fetchMemories(db, [...scores.keys()], aboutUserIds);
+  const found = fetchMemories(db, groupId, [...scores.keys()], aboutUserIds);
 
   const ranked = [...scores.entries()]
     .flatMap(([id, score]) => {
@@ -564,7 +562,7 @@ export async function recallMemory(
 
   // 兜底要看最终结果而不是候选：候选非空但详情已失效的情况同样算空手
   if (ranked.length === 0 && aboutUserIds?.length && (opts.overview === true || isOverviewQuery(query))) {
-    return fallbackMemories(db, aboutUserIds, limit);
+    return fallbackMemories(db, groupId, aboutUserIds, limit);
   }
   return ranked;
 }

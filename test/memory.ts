@@ -1,10 +1,11 @@
+import { botConfig } from '@/config';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createMemoryDb, getMeta, setMeta } from '@/memory/db';
 import memoryStore from '@/memory/store';
-import { recallChat } from '@/memory/retrieve';
+import { recallChat, recallMemory } from '@/memory/retrieve';
 import { recallChatEvidence, recallMemoryEvidence } from '@/memory/recallEvidence';
 import { formatEvidence } from '@/memory/evidence';
 import { saveEmbeddings, searchSimilar } from '@/memory/vector';
@@ -97,6 +98,43 @@ try {
   assert.equal(degradedMemory.status, 'unverified');
   assert.equal(degradedMemory.hits[0].id, kept);
   console.log('✓ 说话人边界保持；重排不可用时退回本地检索结果并标为未核验');
+
+  const previous = botConfig.aiReply.memory;
+  botConfig.aiReply.memory = { ...previous, groupScopedAutoMemory: true };
+  memoryStore.noteNickName(1, 78, '测试者', db);
+  memoryStore.noteNickName(2, 78, '测试者', db);
+  const local = memoryStore.applyOps(78, 1, [{ op: 'ADD', kind: 'episode', text: '报名了松林音乐节' }], db).added[0];
+  const shared = memoryStore.addMemory({ ownerId: 78, kind: 'alias', text: '小七' }, db);
+  saveEmbeddings(db, 'memory', [{ refId: local, vec }]);
+  assert.match(memoryStore.getMemoryContext(1, [78], [], db), /音乐节/);
+  assert.doesNotMatch(memoryStore.getMemoryContext(2, [78], [], db), /音乐节/);
+    memoryStore.noteNickName(1, 79, '小茶', db);
+    memoryStore.addMemory({ ownerId: 79, kind: 'alias', text: '茶茶' }, db);
+    memoryStore.addMemory({ ownerId: 79, kind: 'relation', text: '同班同学' }, db);
+    memoryStore.applyOps(79, 1, ['喜欢布丁', '擅长钢琴', '养了一只猫', '在练习游泳'].map(text => ({
+      op: 'ADD' as const, kind: 'trait' as const, text,
+    })), db);
+    const all = memoryStore.getMemoryContext(1,[79],[],db);
+    const primary = memoryStore.getMemoryContext(1,[79,79],[79],db,new Set([79]));
+    const secondary = memoryStore.getMemoryContext(1,[79],[],db,new Set());
+    assert.ok(all.length>primary.length && primary.length>secondary.length);
+    assert.equal(primary.split('\n').length,1);
+    assert.match(secondary,/茶茶.*同班同学/);
+    assert.doesNotMatch(memoryStore.getMemoryContext(2,[78],[],db,new Set([78])),/音乐节/);
+    assert.match(memoryStore.getMemoryContext(1,[78],[],db,new Set()),/小七/);
+    const keep = memoryStore.listUserMemories(79,db).filter(m=>m.kind==='trait').at(-1)!;
+    db.prepare('UPDATE memory SET verified=1 WHERE id=?').run(keep.id);
+    assert.ok(memoryStore.getMemoryContext(1,[79],[],db,new Set()).includes(keep.text));
+  const scopeOpts = { query: '松林音乐节', aboutUserIds: [78], queryVec: vec };
+  assert.equal((await recallMemory(1, scopeOpts, db))[0].id, local);
+  assert.deepEqual(await recallMemory(2, scopeOpts, db), []);
+  assert.deepEqual((await recallMemory(2, { ...scopeOpts, overview: true }, db)).map((h) => h.id), [shared]);
+  memoryStore.applyOps(78, 2, [{ op: 'DELETE', id: local }], db);
+  assert.ok(memoryStore.getMemory(local, db));
+  botConfig.aiReply.memory = { ...previous, groupScopedAutoMemory: false };
+  assert.match(memoryStore.getMemoryContext(2, [78], [], db), /音乐节/);
+  botConfig.aiReply.memory = previous;
+  console.log('✓ 自动记忆按群隔离覆盖注入、字面、语义、概览和写入，手工档案仍共享');
 } finally {
   db.close();
   fs.rmSync(fixture, { force: true });

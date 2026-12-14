@@ -7,7 +7,7 @@ import {
   assessEvidence, EVIDENCE_CANDIDATE_LIMIT,
   type EvidenceCandidate, type Evidenceable, type EvidenceJudge, type EvidenceResult,
 } from './evidence';
-import { historySince, usableMemorySql } from './policy';
+import { historySince, memoryVisibility, usableMemorySql } from './policy';
 import memoryStore from './store';
 import { backupDateKey } from './backup';
 
@@ -84,7 +84,8 @@ export async function recallMemoryEvidence(
   const base = { ...opts, queryVec, semantic: queryVec ? opts.semantic : false };
   const subject = (id: number) => `${memoryStore.getNickName(id, groupId, db) ?? '群友'} (${id})`.slice(0, META_CHARS);
   const candidates = await recallMemory(groupId, { ...base, candidateMode: true, limit: EVIDENCE_CANDIDATE_LIMIT }, db);
-  const current = db.prepare(`SELECT m.text, m.owner_id, m.scope FROM memory m WHERE m.id = ? AND ${usableMemorySql()}`);
+  const visibility = memoryVisibility(groupId);
+  const current = db.prepare(`SELECT m.text, m.owner_id, m.scope FROM memory m WHERE m.id = ? AND ${usableMemorySql()} AND ${visibility.where}`);
   return verify(
     opts.query,
     candidates,
@@ -94,7 +95,7 @@ export async function recallMemoryEvidence(
     (hit) => ({ kind: 'memory', subject: subject(hit.ownerId) }),
     () => recallMemory(groupId, { ...base, limit }, db),
     (hit) => {
-      const row = current.get(hit.id) as { text: string, owner_id: number, scope: string } | undefined;
+      const row = current.get(hit.id, ...visibility.params) as { text: string, owner_id: number, scope: string } | undefined;
       return row?.text === hit.text && row.owner_id === hit.ownerId && row.scope === hit.scope;
     },
   );

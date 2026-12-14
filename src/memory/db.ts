@@ -39,7 +39,7 @@ const BASELINE = `
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     scope         TEXT    NOT NULL,   -- 'user' | 'group'
     owner_id      INTEGER NOT NULL,   -- userId / groupId
-    group_id      INTEGER,            -- 来源群，NULL 表示多群混合/人工；不作为用户档案可见性边界
+    group_id      INTEGER,            -- 来源群，NULL 表示多群混合/人工；可选按群过滤自动记忆
     kind          TEXT    NOT NULL,   -- 'trait' | 'episode' | 'relation' | 'alias'
     text          TEXT    NOT NULL,
     first_seen    INTEGER NOT NULL,

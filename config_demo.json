@@ -10,9 +10,9 @@
     },
     "apiKeys": {
       "imageGen": {
-        "baseUrl": "https://api.llm-token.cn",
+        "baseUrl": "",
         "apiKey": "",
-        "model": "gpt-image-2"
+        "model": ""
       }
     },
     "aiReply": {
@@ -20,7 +20,17 @@
       "blackList": [],
       "initiativeList": [],
       "voiceList": [],
+      "behavior": {
+        "compactContext": false,
+        "blockContext": true,
+        "markTargets": false,
+        "dynamicDebounce": false,
+        "mergePrivate": false,
+        "recentExchanges": false,
+        "allowInitiativeSkip": false
+      },
       "memory": {
+        "groupScopedAutoMemory": false,
         "toolRounds": {
           "mention": 1,
           "initiative": 0

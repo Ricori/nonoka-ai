@@ -2,7 +2,9 @@ import { printError } from '@/utils/print';
 import { getMemoryDb, type MemoryDatabase } from './db';
 import { segment } from './segment';
 import { deleteEmbeddings } from './vector';
-import { MAX_USER_MEMORIES, usableMemory, usableMemorySql } from './policy';
+import {
+  MAX_USER_MEMORIES, usableMemory, usableMemorySql, visibleInGroup, groupScopedAutoMemory,
+} from './policy';
 
 /**
  * 结构化记忆的存取。
@@ -338,11 +340,20 @@ class MemoryStore {
    * briefIds 只注叫法和关系：认人必需，印象交给 recall_memory 按需查——
    * 全员注全量是每轮几百 token 的固定开销，而多数回复根本不涉及那些人
    */
-  getMemoryContext(groupId: number, fullIds: number[], briefIds: number[] = [], db = this.db()): string {
+  getMemoryContext(
+    groupId: number,
+    fullIds: number[],
+    briefIds: number[] = [],
+    db = this.db(),
+    focus?: ReadonlySet<number>,
+  ): string {
     const full = new Set(fullIds);
     return [
-      ...fullIds.map((userId) => this.formatMemoryLine(userId, groupId, db)),
-      ...briefIds.filter((id) => !full.has(id)).map((userId) => this.formatMemoryLine(userId, groupId, db, true)),
+      ...[...full].map((userId) => {
+        const limit = focus?.has(userId) ? 2 : 1;
+        return this.formatMemoryLine(userId, groupId, db, false, focus ? limit : MAX_INJECT_TRAITS);
+      }),
+      ...[...new Set(briefIds)].filter((id) => !full.has(id)).map((userId) => this.formatMemoryLine(userId, groupId, db, true)),
     ]
       .filter((line): line is string => line !== null)
       .join('\n');
@@ -354,9 +365,11 @@ class MemoryStore {
     groupId: number | null,
     db = this.db(),
     brief = false,
+    traitLimit = MAX_INJECT_TRAITS,
   ): string | null {
     const nickName = this.getNickName(userId, groupId, db);
-    const items = this.listUserMemories(userId, db).filter((item) => usableMemory(item));
+    const items = this.listUserMemories(userId, db)
+      .filter((item) => usableMemory(item) && (groupId === null || visibleInGroup(item, groupId)));
     if (!nickName && items.length === 0) return null;
 
     const pick = (kind: string) => items.filter((i) => i.kind === kind).map((i) => i.text);
@@ -366,6 +379,8 @@ class MemoryStore {
     const traitList = brief ? [] : items
       .filter((i) => i.kind === 'trait' || i.kind === 'episode')
       .slice(0, MAX_INJECT_TRAITS)
+      // 先按原有规则选取可见条目，精简时不挤掉原本能看到的置顶和人工确认项。
+      .filter((item, index) => index < traitLimit || item.pinned || item.verified)
       .map((i) => i.text);
 
     if (!nickName) return null;
@@ -432,6 +447,7 @@ class MemoryStore {
     const now = Date.now();
     const existing = new Map(
       (db.prepare("SELECT * FROM memory WHERE scope = 'user' AND owner_id = ?").all(userId) as MemoryRow[])
+        .filter((r) => !groupScopedAutoMemory() || (groupId !== null && r.group_id === groupId))
         .map((r) => [r.id, toItem(r)]),
     );
 

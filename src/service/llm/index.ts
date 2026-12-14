@@ -1,27 +1,28 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Axios from 'axios';
 import { botConfig } from '@/config';
+import { measuring, noteResponse } from '@/utils/replyMetrics';
 import { printError } from '@/utils/print';
 import type { FormattedMessage } from '@/types/message';
 
 /**
- * LLM 这里只负责把请求转发给 nonoka API 服务
- */
-
-/**
- * prompt 编排方式，必须和服务端 nonoka-service-cf 的 PROMPT_LAYOUT 一致。
+ * 工具定义的发送策略。
  * - 'lean'：按单轮状态裁剪工具、末轮抽掉 tools，整体下发的 token 最少
- * - 'cache'：工具集恒定下发，末轮靠服务端 tool_choice:none 逼出文本，保住缓存前缀
+ * - 'cache' 保留工具定义，末轮禁止执行工具
  */
 export const PROMPT_LAYOUT: 'lean' | 'cache' = 'lean';
 
-// 服务端可能先识图再调用回复模型，单次请求最多等待 100s
+// 单次回复最多等待 100s
 const REPLY_TIMEOUT = 100000;
-// 要比服务端重排的上游超时（40s）长，否则服务端还在等模型时 bot 先放弃
+// 重排等待时间含网络余量
 const RERANK_TIMEOUT = 45000;
 const COMMON_TIMEOUT = 50000;
 
-/** 工具轮也可能先识图并触发模型重试，单请求超时与普通回复保持一致。 */
-const TOOL_ROUND_TIMEOUT = 100000;
+/** 各轮共享生成预算，为最终文本保留时间。 */
+const GENERATION_BUDGET = 120_000;
+const FINAL_RESERVE = 20_000;
+// 同一工具轮的查询向量、重排共享截止时间，后台巩固不受影响。
+const toolSignal = new AsyncLocalStorage<AbortSignal>();
 
 function getServiceUrl(path: string) {
   const { baseUrl, apiKey } = botConfig.nonokaService;
@@ -33,13 +34,23 @@ function toDTO(formattedMessage: FormattedMessage[]) {
   return formattedMessage.map(({ role, message, imgUrl }) => ({ role, message, imgUrl }));
 }
 
-/** context 为当前群聊环境描述，服务端会作为 system 附加段落注入 */
+export interface ChatReply {
+  text: string;
+  replyProfile?: 'smart';
+}
+
+function readTextReply(data?: ChatReply | null): ChatReply | null {
+  if (typeof data?.text !== 'string' || !data.text.trim()) return null;
+  return { text: data.text, replyProfile: data.replyProfile === 'smart' ? 'smart' : undefined };
+}
+
+/** context 为当前群聊环境描述 */
 export async function getLLMReply(
   formattedMessage: FormattedMessage[],
   context?: string,
-): Promise<string | null> {
+): Promise<ChatReply | null> {
   const data = await postReply({ messages: toDTO(formattedMessage), context }, REPLY_TIMEOUT);
-  return data?.text ?? null;
+  return readTextReply(data);
 }
 
 export interface RerankCandidate {
@@ -52,7 +63,7 @@ export interface RerankScope { asOf: string; subject?: string }
 
 /** 检索证据重排，失败返回 null，由调用方降级 */
 export async function rerankEvidence(query: string, candidates: RerankCandidate[], scope?: RerankScope): Promise<string | null> {
-  const ret = await Axios.post(getServiceUrl('/llm/rerank'), { query, candidates, ...(scope ? { scope } : {}) }, { timeout: RERANK_TIMEOUT })
+  const ret = await Axios.post(getServiceUrl('/llm/rerank'), { query, candidates, ...(scope ? { scope } : {}) }, { timeout: RERANK_TIMEOUT, signal: toolSignal.getStore() })
     .catch(() => { printError('[LLM rerank] 证据服务不可用'); return null; });
   return ret?.data?.success === true && Array.isArray(ret.data.decisions)
     ? JSON.stringify({ decisions: ret.data.decisions }) : null;
@@ -68,6 +79,8 @@ export interface ToolUse {
   id: string;
   name: string;
   input: unknown;
+  /** 仅在这一轮工具结果回传时保留，不写入历史。 */
+  thoughtSignature?: string;
 }
 
 interface ToolRound {
@@ -80,16 +93,18 @@ export type ToolRunner = (name: string, input: unknown) => Promise<string>;
 
 /** 发一次 /llm/reply，可能拿到文本，也可能拿到「要调工具」 */
 async function postReply(body: object, timeout: number) {
-  const ret = await Axios.post(getServiceUrl('/llm/reply'), body, { timeout }).catch((e) => {
+  const request = measuring() ? { ...body, includeMetrics: true } : body;
+  const ret = await Axios.post(getServiceUrl('/llm/reply'), request, { timeout }).catch((e) => {
     printError(`[LLM reply error] ${e.message}`);
     return null;
   });
+  noteResponse(ret?.data);
   return ret?.data ?? null;
 }
 
 /**
  * 带工具的回复。工具循环跑在 bot 这边——记忆数据都在本地
- * 服务端无状态，所以每轮都要把之前的 tool_use 和执行结果一起带回去重建对话。
+ * 每轮携带之前的工具请求和对应结果。
  * maxRounds 为 0 时只发一轮且不许调工具
  */
 export async function getLLMReplyWithTools(
@@ -98,33 +113,44 @@ export async function getLLMReplyWithTools(
   tools: ToolDef[],
   runTool: ToolRunner,
   maxRounds: number,
-): Promise<string | null> {
+  initiative = false,
+): Promise<ChatReply | null> {
   const messages = toDTO(formattedMessage);
   const rounds: ToolRound[] = [];
+  const allowInitiativeSkip = initiative && botConfig.aiReply.behavior?.allowInitiativeSkip === true;
+  const deadline = Date.now() + GENERATION_BUDGET;
 
   for (let round = 0; round <= maxRounds; round++) {
-    const canUseTools = round < maxRounds;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    const canUseTools = round < maxRounds && remaining > FINAL_RESERVE;
     const data = await postReply({
       messages,
       context,
-      // cache 编排最后一轮也照发：工具定义排在 system 前面，抽掉就连整段人设一起全价重算，
-      // 逼模型出文本交给服务端的 tool_choice:none；lean 编排则直接抽掉，省下工具定义那 1900
+      initiative,
+      allowInitiativeSkip,
+      // 工具定义可以保留，实际调用仍由轮次限制决定。
       ...(canUseTools || PROMPT_LAYOUT === 'cache' ? { tools } : {}),
       allowTools: canUseTools,
       ...(rounds.length ? { toolRounds: rounds } : {}),
-    }, canUseTools ? TOOL_ROUND_TIMEOUT : REPLY_TIMEOUT);
+    }, Math.min(remaining, REPLY_TIMEOUT));
 
     if (!data) return null;
-    if (data.stopReason !== 'tool_use') return data.text ?? null;
+    if (data.stopReason !== 'tool_use') return readTextReply(data);
 
+    if (!canUseTools) return null;
     const toolUse: ToolUse[] = Array.isArray(data.toolUse) ? data.toolUse : [];
     if (toolUse.length === 0) return null;
 
-    // 模型一轮可能要调多个工具，全部执行完再一起回传
-    const results = await Promise.all(toolUse.map(async (u) => ({
-      id: u.id,
-      content: await runTool(u.name, u.input).catch(() => '查询出错了，这次没有拿到结果。'),
-    })));
+    // 临近截止时停止新增工具工作，给最后一轮文本留出时间。
+    const available = deadline - Date.now() - FINAL_RESERVE;
+    const signal = AbortSignal.timeout(Math.max(0, available));
+    const results = await Promise.all(toolUse.map(async (u) => {
+      const unavailable = '查询未执行或失败，这次没有拿到结果。';
+      if (available <= 0 || !tools.some((tool) => tool.name === u.name)) return { id: u.id, content: unavailable };
+      const content = await toolSignal.run(signal, async () => runTool(u.name, u.input)).catch(() => unavailable);
+      return { id: u.id, content };
+    }));
     rounds.push({ use: toolUse, results });
   }
 
@@ -177,6 +203,7 @@ export async function embedTexts(texts: string[]): Promise<EmbedResult | null> {
   if (texts.length === 0) return { vectors: [], model: null };
 
   const ret = await Axios.post(getServiceUrl('/llm/embed'), { texts }, {
+    signal: toolSignal.getStore(),
     timeout: COMMON_TIMEOUT,
   }).catch((e) => {
     const body = e.response?.data;

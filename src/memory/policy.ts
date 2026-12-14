@@ -1,3 +1,4 @@
+import { botConfig } from '@/config';
 import { backupDateKey } from './backup';
 
 export const HISTORY_DAYS = 45;
@@ -17,4 +18,19 @@ export function usableMemorySql(alias = 'm', now = Date.now()): string {
 export function usableMemory(item: { kind: string, verified: boolean, pinned: boolean, lastSeen: number }, now = Date.now()): boolean {
   if (item.pinned || item.verified) return true;
   return item.kind !== 'alias' && item.kind !== 'relation' && item.lastSeen >= now - HISTORY_DAYS * DAY_MS;
+}
+
+/** 可选的自动记忆来源限制。人工确认或置顶条目仍按账号共享。 */
+export function groupScopedAutoMemory() {
+  return botConfig.aiReply.memory?.groupScopedAutoMemory === true;
+}
+
+export function visibleInGroup(item: { verified: boolean, pinned: boolean, groupId: number | null }, groupId: number) {
+  return !groupScopedAutoMemory() || item.verified || item.pinned || item.groupId === groupId;
+}
+
+export function memoryVisibility(groupId: number) {
+  return groupScopedAutoMemory()
+    ? { where: '(m.verified = 1 OR m.pinned = 1 OR m.group_id = ?)', params: [groupId] }
+    : { where: '1', params: [] };
 }

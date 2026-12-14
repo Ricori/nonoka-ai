@@ -6,7 +6,7 @@ import { sleep } from '@/utils/function';
 import { printError, printLog } from '@/utils/print';
 
 /**
- * 图片生成，直连上游（gpt-image-2）。
+ * 图片生成，直连图片接口。
  */
 
 /** 实测出图 60~150s，留到 300s。后台出图不阻塞对话，等久点没关系 */
@@ -37,7 +37,7 @@ export interface ImageResult {
   blocked: boolean;
 }
 
-/** 内容审核的说辞。上游是中文壳子套 OpenAI，两种口径都要认 */
+/** 识别中英文审核提示 */
 const BLOCK_PATTERNS = /安全政策|内容政策|审核|拦截|不适合|safety|content[_ ]?policy|moderation/i;
 
 /** 400 才可能是内容拦截；余额不足、限流之类的别误判成拦截，那些原样重试是有意义的 */

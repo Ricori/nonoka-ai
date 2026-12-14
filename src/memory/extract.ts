@@ -6,7 +6,7 @@ import { enqueueEmbedding } from './embedQueue';
 import { splitSpeakerPrefix } from './segment';
 import memoryStore from './store';
 import type { EvidenceMessage } from './store';
-import { usableMemory } from './policy';
+import { usableMemory, groupScopedAutoMemory, visibleInGroup } from './policy';
 import { backupDateKey } from './backup';
 
 /**
@@ -106,7 +106,7 @@ class MemoryExtractor {
   /** 已@过bot、需要追踪的用户ID集合 */
   private trackedUsers = new Set<number>();
 
-  private pendingBuffers = new Map<number, PendingBuffer>();
+  private pendingBuffers = new Map<string, PendingBuffer>();
 
   /** 本人陈述 -> 说过它的人。所有人都记，不只追踪对象，否则认不出群梗 */
   private phraseUsers = new Map<string, { users: Set<number>, lastSeen: number }>();
@@ -186,10 +186,10 @@ class MemoryExtractor {
     this.sincePrune = 0;
 
     let dropped = 0;
-    this.pendingBuffers.forEach((buffer, userId) => {
+    this.pendingBuffers.forEach((buffer, key) => {
       // 正在抽的不能删：那批消息失败了还要放回这个缓冲区
       if (buffer.isExtracting || now - buffer.lastSeen < IDLE_DROP_MS) return;
-      this.pendingBuffers.delete(userId);
+      this.pendingBuffers.delete(key);
       dropped += 1;
     });
     if (dropped > 0) {
@@ -233,8 +233,9 @@ class MemoryExtractor {
 
     this.prune(now);
 
-    if (!this.pendingBuffers.has(userId)) {
-      this.pendingBuffers.set(userId, {
+    const key = groupScopedAutoMemory() ? `${groupId}:${userId}` : String(userId);
+    if (!this.pendingBuffers.has(key)) {
+      this.pendingBuffers.set(key, {
         messages: [],
         nickName,
         isExtracting: false,
@@ -246,7 +247,7 @@ class MemoryExtractor {
       });
     }
 
-    const buffer = this.pendingBuffers.get(userId)!;
+    const buffer = this.pendingBuffers.get(key)!;
     buffer.nickName = nickName; // 保持最新昵称
     buffer.lastSeen = now;
 
@@ -267,13 +268,12 @@ class MemoryExtractor {
       buffer.messages.splice(0, buffer.messages.length - cap);
     }
 
-    this.maybeExtract(userId, now);
+    this.maybeExtract(userId, key, now);
   }
 
   /** 三道闸都过了才真的发请求 */
-  private maybeExtract(userId: number, now: number) {
-    const buffer = this.pendingBuffers.get(userId);
-    if (!buffer) return;
+  private maybeExtract(userId: number, key: string, now: number) {
+    const buffer = this.pendingBuffers.get(key)!;
     if (buffer.isExtracting) return;
     if (buffer.messages.length < this.thresholdFor(buffer)) return;
     if (now < buffer.nextExtractAt) return;
@@ -285,26 +285,26 @@ class MemoryExtractor {
     if (window.length === 0) return;
     const batch = window.slice(-EXTRACT_BATCH);
     buffer.nextExtractAt = now + this.cooldownMs();
-    this.triggerExtract(userId, buffer.nickName, batch, window.length).catch(() => { });
+    this.triggerExtract(userId, key, batch, window.length).catch(() => { });
   }
 
   /** 后台异步抽取，不阻塞主流程 */
   private async triggerExtract(
     userId: number,
-    nickName: string,
+    key: string,
     messages: EvidenceMessage[],
     windowSize: number,
   ) {
-    const buffer = this.pendingBuffers.get(userId);
-    if (buffer) buffer.isExtracting = true;
-    const skipped = buffer?.skipped ?? 0;
-    if (buffer) buffer.skipped = 0;
+    const buffer = this.pendingBuffers.get(key)!;
+    const { nickName, skipped } = buffer;
+    buffer.isExtracting = true;
+    buffer.skipped = 0;
 
     try {
       // alias 不送：这批全是本人的发言，从里面抽不出「别人怎么叫他」，
       // 送过去只是让每次 prompt 多背 8 条
       const existing = memoryStore.listUserMemories(userId)
-        .filter((m) => ['trait', 'episode'].includes(m.kind) && !m.verified && !m.pinned && usableMemory(m))
+        .filter((m) => ['trait', 'episode'].includes(m.kind) && !m.verified && !m.pinned && usableMemory(m) && visibleInGroup(m, messages[0].groupId))
         .map((m) => ({
           id: m.id, kind: m.kind, text: m.text, pinned: m.pinned,
         }));
@@ -323,14 +323,12 @@ class MemoryExtractor {
       if (ops === null) {
         // 请求失败：把这批消息放回缓冲区头部，等下次一起重试，而不是无声丢弃。
         // 冷却也退回一个短重试间隔——失败不该白吃掉几个小时
-        if (buffer) {
-          buffer.messages.unshift(...messages);
-          const cap = this.maxBuffer();
-          if (buffer.messages.length > cap) {
-            buffer.messages.splice(0, buffer.messages.length - cap);
-          }
-          buffer.nextExtractAt = Math.min(buffer.nextExtractAt, Date.now() + RETRY_DELAY_MS);
+        buffer.messages.unshift(...messages);
+        const cap = this.maxBuffer();
+        if (buffer.messages.length > cap) {
+          buffer.messages.splice(0, buffer.messages.length - cap);
         }
+        buffer.nextExtractAt = Math.min(buffer.nextExtractAt, Date.now() + RETRY_DELAY_MS);
         printError(`[MemoryExtract] 抽取用户 ${nickName}(${userId}) 失败，消息已放回缓冲区等待重试`);
         return;
       }
@@ -352,13 +350,11 @@ class MemoryExtractor {
 
       // 只是把已知的事又说了一遍不算学到东西，这种轮次照样该退避
       const learned = result.added.length + result.updated.length + result.deleted.length;
-      if (buffer) {
-        buffer.emptyStreak = learned > 0 ? 0 : Math.min(buffer.emptyStreak + 1, MAX_BACKOFF_STEPS);
-      }
+      buffer.emptyStreak = learned > 0 ? 0 : Math.min(buffer.emptyStreak + 1, MAX_BACKOFF_STEPS);
       if (learned === 0) {
         printLog(`[MemoryExtract] ${nickName}(${userId}) 本轮没有新记忆`
           + `${result.reaffirmed > 0 ? `（${result.reaffirmed} 条被再次印证）` : ''}`
-          + `${buffer ? `，阈值升到 ${this.thresholdFor(buffer)}` : ''}`);
+          + `，阈值升到 ${this.thresholdFor(buffer)}`);
         return;
       }
 
@@ -379,7 +375,7 @@ class MemoryExtractor {
     } catch (e) {
       printError(`[MemoryExtract] 抽取用户 ${userId} 失败: ${e}`);
     } finally {
-      if (buffer) buffer.isExtracting = false;
+      buffer.isExtracting = false;
     }
   }
 }

@@ -2,44 +2,63 @@ import bot from '@/bot';
 import { botConfig } from '@/config';
 import { GroupMessageData, SimpleMessageData } from '@/types/event';
 import { getReplyMsgId, hasReply } from '@/utils/function';
+import type { FormattedMessage } from '@/types/message';
 import { printLog } from '@/utils/print';
 import { getRecordCode } from '@/utils/msgCode';
 import { sendSegmentedVoice } from '@/service/tts';
 import memoryExtractor from '@/memory/extract';
 import aliasIndex from '@/memory/identity/aliasIndex';
 import { isDrawing } from '@/tools/imageGen';
+import { measureTurn, noteCancelled, noteDelivery } from '@/utils/replyMetrics';
 import messageStorage from './storage/message';
 import { formatMessage } from './format';
-import { sendSegmentedReply } from './replySender';
+import { sendSegmentedReply, type SmartPacing } from './replySender';
+import { smartPacing } from './smartBubbles';
 import { GroupReplyTrigger } from './trigger';
 import { generateGroupReply } from './generateReply';
+import { SessionQueue } from './sessionQueue';
+
+interface GroupTurn {
+  target?: FormattedMessage;
+  chance: number | null;
+  started: number;
+}
+
+function enabled(id: number) {
+  return botConfig.aiReply.enable && !botConfig.aiReply.blackList.includes(id);
+}
 
 class GroupChatHandler {
   /** 主动插话触发策略（群级状态） */
   private trigger = new GroupReplyTrigger();
 
-  /** 各群的回复防抖计时器 */
-  private sessionTimers = new Map<number, NodeJS.Timeout | null>();
+  private replies = new SessionQueue<GroupTurn>(
+    (id, turns) => measureTurn(turns.some((t) => t.target) ? 'mention' : 'initiative', () => this.processReply(id, turns)),
+    () => (botConfig.aiReply.behavior?.dynamicDebounce ? 3500 : Infinity),
+  );
 
-  /** 正在回复的群的锁 */
-  private processingLocks = new Set<number>();
+  // 引用查询并行发起，同群按接收顺序入库，避免后来的普通消息抢先入队。
+  private incoming = new Map<number, Promise<void>>();
 
-  /** 防抖窗口内被 @ 过的群，定时器触发时消费 */
-  private pendingMentions = new Set<number>();
+  handle(data: GroupMessageData) {
+    const id = data.group_id;
+    if (!enabled(id)) return Promise.resolve();
+    const ref = hasReply(data.message) ? bot.getMessageFromId(getReplyMsgId(data.message)) : undefined;
+    const previous = this.incoming.get(id) ?? Promise.resolve();
+    const task = previous.then(async () => this.accept(data, await ref));
+    const tail = task.catch(() => {}).finally(() => {
+      if (this.incoming.get(id) === tail) this.incoming.delete(id);
+    });
+    this.incoming.set(id, tail);
+    return task;
+  }
 
-  async handle(data: GroupMessageData) {
-    if (!botConfig.aiReply.enable) return;
-    if (botConfig.aiReply.blackList.includes(data.group_id)) return;
-
+  private accept(data: GroupMessageData, replyMessage?: SimpleMessageData) {
+    if (!enabled(data.group_id)) return;
     const {
       message, message_id: messageId, time, user_id: userId, self_id: selfId, group_id: groupId, sender,
     } = data;
     const nickName = sender.nickname || `${userId}`;
-
-    let replyMessage: SimpleMessageData | undefined;
-    if (hasReply(message)) {
-      replyMessage = await bot.getMessageFromId(getReplyMsgId(message));
-    }
 
     const formattedMessage = formatMessage({
       selfId,
@@ -50,34 +69,25 @@ class GroupChatHandler {
       cleanImage: false,
     });
 
-    // 记录群对话记录
+    formattedMessage.messageId = messageId;
+    formattedMessage.timestamp = time > 1e12 ? time : time * 1000;
     messageStorage.addGroupChatConversations(groupId, formattedMessage);
 
     // 昵称索引：改名当天就能认出新名字，所有群都收
     aliasIndex.note(groupId, userId, nickName);
 
-    // -------- AI 回复触发决策 --------
-    let shouldReply = false;
-    let isInitiativeReply = false;
-    let initiativeChance: number | null = null;
-
+    const initiative = botConfig.aiReply.initiativeList.includes(groupId);
     if (formattedMessage.isMentionMe) {
-      shouldReply = true;
       this.trigger.noteMention(groupId);
-      this.pendingMentions.add(groupId);
+      let delay = 3500;
+      if (botConfig.aiReply.behavior?.dynamicDebounce) delay = /[?？!！。]$/.test(message.trim()) ? 850 : 1500;
+      this.replies.enqueue(groupId, { target: formattedMessage, chance: null, started: Date.now() }, delay);
+    } else if (initiative && !this.replies.busy(groupId) && !isDrawing(groupId)) {
+      const hit = this.trigger.rollInitiative(groupId, messageStorage.getGroupChatConversations(groupId));
+      if (hit) this.replies.enqueue(groupId, { chance: hit.chance, started: Date.now() }, 3500);
     }
 
-    if (botConfig.aiReply.initiativeList.includes(groupId)) {
-      // 被 @ 的这条不掷骰，避免把本次回复降级为主动插话而失去工具
-      if (!formattedMessage.isMentionMe && !isDrawing(groupId)) {
-        const hit = this.trigger.rollInitiative(groupId, messageStorage.getGroupChatConversations(groupId));
-        if (hit !== null) {
-          shouldReply = true;
-          isInitiativeReply = true;
-          initiativeChance = hit.chance;
-        }
-      }
-
+    if (initiative) {
       memoryExtractor.onMessage(
         groupId,
         userId,
@@ -85,65 +95,58 @@ class GroupChatHandler {
         formattedMessage.message,
         formattedMessage.isMentionMe,
         messageId,
-        time > 1e12 ? time : time * 1000,
+        formattedMessage.timestamp,
       );
     }
-
-    if (!shouldReply) return;
-
-    // -------- 防抖调度 --------
-    if (this.sessionTimers.has(groupId) && this.sessionTimers.get(groupId)) {
-      clearTimeout(this.sessionTimers.get(groupId)!);
-    }
-
-    const timer = setTimeout(() => {
-      this.sessionTimers.set(groupId, null);
-      // 防抖期间被 @ 过就整体按被 @ 处理
-      const mentioned = this.pendingMentions.delete(groupId);
-      this.processReply(groupId, isInitiativeReply && !mentioned, mentioned ? null : initiativeChance);
-    }, 3500);
-    this.sessionTimers.set(groupId, timer);
   }
 
-  /** 生成并发送 AI 回复（同一群同时只处理一次） */
-  private async processReply(groupId: number, isInitiativeReply = false, initiativeChance: number | null = null) {
-    if (this.processingLocks.has(groupId)) return;
-    if (isInitiativeReply && isDrawing(groupId)) return;
-    this.processingLocks.add(groupId);
-
-    try {
-      const aiReplyText = await generateGroupReply(groupId, isInitiativeReply, initiativeChance);
-      printLog(`[GroupChat] Auto reply to ${groupId}: ${aiReplyText}`);
-
-      if (aiReplyText) {
-        if (botConfig.aiReply.voiceList?.includes(groupId) && await this.trySendVoice(groupId, aiReplyText)) {
-          return;
-        }
-        await sendSegmentedReply(aiReplyText, (msg) => bot.sendGroupMsg(groupId, msg));
-      }
-    } finally {
-      this.processingLocks.delete(groupId);
+  private async processReply(groupId: number, turns: GroupTurn[]) {
+    const targets = turns.flatMap((t) => (t.target ? [t.target] : []));
+    const initiative = !targets.length;
+    const turn = turns.find((t) => t.target) ?? turns[0];
+    const skip = () => !enabled(groupId) || (initiative && (
+      this.replies.hasPending(groupId) || isDrawing(groupId) || !botConfig.aiReply.initiativeList.includes(groupId)
+    ));
+    if (skip()) return;
+    const started = Date.now();
+    const reply = await generateGroupReply(groupId, targets, turn.chance);
+    const generated = Date.now();
+    const timing = `mode=${initiative ? 'initiative' : 'mention'} targets=${targets.length} wait_ms=${started - turn.started} generate_ms=${generated - started}`;
+    if (!reply || skip()) {
+      if (reply) noteCancelled();
+      printLog(`[GroupChat] ${timing} sent=false reason=${reply ? 'cancelled' : 'no_reply'}`);
+      return;
     }
+
+    const send = (text: string) => bot.sendGroupMsg(groupId, text);
+    const { replyProfile, ...message } = reply;
+    const pacing = replyProfile === 'smart'
+      ? smartPacing(targets.map((m) => m.message), messageStorage.canSendSticker('group', groupId)) : undefined;
+    const sent = botConfig.aiReply.voiceList?.includes(groupId)
+      ? await this.sendVoice(groupId, reply.message, pacing)
+      : await sendSegmentedReply(reply.message, send, pacing, noteDelivery);
+    if (sent) {
+      messageStorage.addGroupChatConversations(groupId, { ...message, message: sent });
+      if (initiative) this.trigger.recordHit(groupId);
+      else if (botConfig.aiReply.behavior?.recentExchanges) messageStorage.exchanges.remember(groupId, targets, sent);
+    }
+    printLog(`[GroupChat] ${timing} send_ms=${Date.now() - generated} sent=${!!sent}`);
   }
 
-  /** 尝试把回复转成语音发送，一条都没合成出来就返回 false 由调用方回退到文字 */
-  private async trySendVoice(groupId: number, aiReplyText: string) {
-    const message = aiReplyText
-      .replace(/\[表情:\s*(.*?)\]/g, '')
-      .replace(/\|\|/g, ' ')
-      .trim();
-    if (!message) return false;
+  private async sendVoice(groupId: number, text: string, pacing?: SmartPacing): Promise<string> {
+    const message = text.replace(/\[表情[:：]\s*(.*?)\]/g, '').replace(/\|\|/g, ' ').trim();
+    const send = (msg: string) => bot.sendGroupMsg(groupId, msg);
+    if (!message) return sendSegmentedReply(text, send, pacing, noteDelivery);
 
-    printLog(`[GroupChat] Auto reply audio: ${message}`);
-    const { sent, rest } = await sendSegmentedVoice(
-      message,
-      (audio) => bot.sendGroupMsg(groupId, getRecordCode(audio)),
-      { lang: 'zh' },
-    );
-    if (!sent) return false;
-
-    if (rest) await bot.sendGroupMsg(groupId, rest);
-    return true;
+    const { sent, rest } = await sendSegmentedVoice(message, (audio) => send(getRecordCode(audio)), { lang: 'zh' });
+    if (!sent) return sendSegmentedReply(text, send, pacing, noteDelivery);
+    if (rest && await send(rest) === undefined) {
+      const partial = message.slice(0, -rest.length);
+      noteDelivery(partial, true);
+      return partial;
+    }
+    noteDelivery(message);
+    return message;
   }
 }
 

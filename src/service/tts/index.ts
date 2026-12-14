@@ -16,11 +16,7 @@ export interface TTSOptions {
 /** 服务端单次请求上限，超出直接 400 */
 export const TTS_MAX_TEXT_LENGTH = 300;
 
-/**
- * 切块合成的总字数上限。服务端只有一个 GPU 容器、一次只处理一个请求，
- * 切出来的块越多 GPU 被独占越久，期间别的群连短句语音都得排队，
- * 所以这里要有个闸。900 字约三块、三分钟音频，再长就不值得发语音了。
- */
+/** 限制分段合成的总长度，避免长语音占用队列。 */
 export const TTS_MAX_TOTAL_LENGTH = 900;
 
 /** 优先在句末切，切不开再用句中停顿 */
@@ -72,7 +68,7 @@ export function splitForTTS(text: string, limit = TTS_MAX_TEXT_LENGTH) {
     .filter((chunk) => chunk.length > 0);
 }
 
-export async function getTTSAudio(text: string, options: TTSOptions = {}) {
+export async function getTTSAudio(text: string, options: TTSOptions = {}, timeout = 180000) {
   const input = text.trim();
   if (!input) return null;
   if (input.length > TTS_MAX_TEXT_LENGTH) {
@@ -96,7 +92,7 @@ export async function getTTSAudio(text: string, options: TTSOptions = {}) {
           'Content-Type': 'application/json',
         },
         responseType: 'arraybuffer',
-        timeout: 180000,
+        timeout,
       },
     );
     const base64Audio = Buffer.from(response.data).toString('base64');
@@ -109,7 +105,7 @@ export async function getTTSAudio(text: string, options: TTSOptions = {}) {
 }
 
 export interface SegmentedVoiceResult {
-  /** 已经交给 send 的音频条数 */
+  /** OneBot 已确认的语音段数 */
   sent: number;
   /** 合成失败、没发出去的剩余文本，全部成功时是空串 */
   rest: string;
@@ -123,7 +119,7 @@ export interface SegmentedVoiceResult {
  */
 export async function sendSegmentedVoice(
   text: string,
-  send: (audio: string) => unknown,
+  send: (audio: string) => Promise<number | undefined>,
   options: TTSOptions = {},
 ): Promise<SegmentedVoiceResult> {
   const input = text.trim();
@@ -138,12 +134,14 @@ export async function sendSegmentedVoice(
   // 但这里拿不到响应头，所以自己先定一个（0 是随机种子的保留值，从 1 开始）
   const seed = options.seed ?? Math.floor(Math.random() * 2 ** 31) + 1;
 
+  // 一条回复共享原来单段的等待上限，剩余部分由调用方转文字。
+  const deadline = Date.now() + 180000;
   for (let i = 0; i < chunks.length; i++) {
-    const audio = await getTTSAudio(chunks[i], { ...options, seed });
-    if (!audio) {
+    const remaining = deadline - Date.now();
+    const audio = remaining > 0 ? await getTTSAudio(chunks[i], { ...options, seed }, remaining) : null;
+    if (!audio || await send(audio) === undefined) {
       return { sent: i, rest: chunks.slice(i).join('') };
     }
-    await send(audio);
   }
 
   return { sent: chunks.length, rest: '' };

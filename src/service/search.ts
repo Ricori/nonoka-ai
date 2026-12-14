@@ -2,12 +2,7 @@ import Axios from 'axios';
 import { botConfig } from '@/config';
 import { printError } from '@/utils/print';
 
-/**
- * 联网搜索。和 LLM 一样只负责转发给 nonoka API 服务，
- * 搜索上游和它的 key 都只存在服务端——bot 跑在墙内，出口必须借服务端的
- */
-
-/** 服务端那侧给了 12s，这里留点余量给网络往返 */
+/** 联网搜索等待时间，包含网络余量 */
 const SEARCH_TIMEOUT = 15000;
 
 export interface SearchHit {

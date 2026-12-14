@@ -17,11 +17,11 @@ export interface BotConfig {
   apiKeys: {
     /** 画图上游 */
     imageGen: {
-      /** 上游地址（OpenAI兼容） */
+      /** 图片接口地址 */
       baseUrl: string;
       /** 上游密钥 */
       apiKey: string;
-      /** 出图模型，如 gpt-image-2 */
+      /** 图片生成配置 */
       model: string;
     };
   };
@@ -35,8 +35,21 @@ export interface BotConfig {
     initiativeList: number[];
     /** 开启语音回复（TTS）的群名单 */
     voiceList?: number[];
+    /** 未开启的实验保持原有消息编排，队列与发送确认始终生效。 */
+    behavior?: {
+      compactContext?: boolean;
+      /** 默认开启。设为 false 恢复逐条移动的群聊窗口。 */
+      blockContext?: boolean;
+      markTargets?: boolean;
+      dynamicDebounce?: boolean;
+      mergePrivate?: boolean;
+      recentExchanges?: boolean;
+      allowInitiativeSkip?: boolean;
+    };
     /** 记忆系统。整块可省略，省略时按代码里的默认值走 */
     memory?: {
+      /** 自动记忆按来源群分开抽取和使用。默认 false，已确认或置顶的档案继续共享 */
+      groupScopedAutoMemory?: boolean;
       /** 每次回复允许模型调几轮召回工具 */
       toolRounds?: {
         mention?: number;

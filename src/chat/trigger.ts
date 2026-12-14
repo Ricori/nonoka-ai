@@ -139,8 +139,7 @@ export class GroupReplyTrigger {
     return { baseChance, chance: Math.min(1, (baseChance * boost * feedback) / norm) };
   }
 
-  /** 主动插话判定：按概率决定是否插话。
-   *  命中则记录本次插话时间并返回实际使用的概率（供统计留档），未命中返回 null */
+  /** 只选出候选时机；真正发送成功后调用 recordHit 结算预算。 */
   rollInitiative(
     groupId: number,
     history: FormattedMessage[],
@@ -149,7 +148,6 @@ export class GroupReplyTrigger {
   ): InitiativeChance | null {
     const result = this.evaluate(groupId, history, now);
     if (random() >= result.chance) return null;
-    this.recordHit(groupId, now);
     return result;
   }
 

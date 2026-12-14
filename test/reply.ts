@@ -34,7 +34,10 @@ const user = (message: string, isMentionMe = false): FormattedMessage => ({
   assert.ok(hotChance > sumChance * 0.7);
 
   let last = 1;
-  for (let i = 0; i < 200; i += 1) last = t.rollInitiative(-2, plain, i * 1000, () => 0)?.chance ?? 0;
+  for (let i = 0; i < 200; i += 1) {
+    last = t.rollInitiative(-2, plain, i * 1000, () => 0)?.chance ?? 0;
+    if (last > 0) t.recordHit(-2, i * 1000);
+  }
   assert.equal(last, 0);
   console.log('✓ 插话门控：预算守恒、概率挪向群友找 bot 的时刻、bot 自说自话不加分、超预算后压到 0');
 }

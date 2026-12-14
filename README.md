@@ -67,7 +67,7 @@ yarn dev
 src/index.ts        启动入口：记忆增量导入 → 定时任务 → 单页管理面板 → 连接 OneBot WS
 src/config.ts       全局配置加载、校验、热更新与原子落盘（单一真相源）
 src/bot/            OneBot 正向 WS 与精简收发 API（sendGroupMsg / sendPrivateMsg / getMessageFromId）
-src/chat/           AI 回复核心编排：群聊/私聊处理、防抖与并发锁、主动插话、格式化、分段发送、会话缓存与群档案
+src/chat/           AI 回复核心编排：群聊/私聊处理、防抖与会话队列、主动插话、格式化、分段发送、会话缓存与群档案
 src/memory/         SQLite 记忆系统（ingest / segment / extract / store / vector / retrieve / consolidate）与身份消解（identity/）
 src/tools/          非记忆类 LLM 工具：画图（imageGen.ts）、联网搜索（search.ts）
 src/service/        外部 HTTP 服务封装：LLM、生图、搜网、TTS
@@ -85,7 +85,7 @@ data/               运行期数据：SQLite 记忆库、聊天备份、表情�
 
 从一条群消息到"她记得这件事"，中间有九步：
 
-1. **落盘** —— 群消息实时追加写进 `data/memory/chat/{groupId}_{yyyymmdd}.txt` 纯文本，这是记忆系统唯一的事实来源。
+1. **落盘** —— 群消息按事件日期逐条追加写进 `data/memory/chat/{groupId}_{yyyymmdd}.txt` 纯文本，这是记忆系统唯一的事实来源。
 2. **增量导入**（[ingest.ts](src/memory/ingest.ts)）—— 仅把近 45 天的备份解析进 `chat_line`/`chat_fts`，按 group/day 记水位线，幂等；旧备份保留为冷历史，不重新导入。
 3. **分词**（[segment.ts](src/memory/segment.ts)）—— jieba + 群内人名/黑话自定义词典（不然专有名词会被拆成单字），TF-IDF 提关键词。
 4. **抽取**（[extract.ts](src/memory/extract.ts)）—— 每人跨群攒够 10 条本人陈述调一次 LLM，产出 ADD/UPDATE/DELETE 操作。用户档案按 QQ 号全局共享；单群批次记录来源群，跨群混合批次不强行归到某个群。只跟踪 @ 过 bot 的用户。抽取要花钱，触发上有三道闸：`[表情]`/复读/太短/≥3 人说过的同一句（群梗）不计数、连续几轮学不到新东西就把阈值翻倍（最多 8 倍）、同一个人两次抽取之间有冷却（默认 4h，见 `aiReply.memory.extractThreshold` / `extractCooldownMin`）。
@@ -147,13 +147,36 @@ yarn test                 # 关键用例：记忆（test/memory.ts）+ 回复（
 
 ### AI 回复（[src/chat](src/chat)）
 
-- **群聊**（[group.ts](src/chat/group.ts)）：每条消息先入库（`messageStorage` + `aliasIndex`），再决定是否回复——被 `@` 必回，否则交给 `trigger.ts` 按每小时插话预算和时机分决策。同群回复做 3.5s 防抖 + 并发锁避免刷屏连续触发。`generateReply.ts` 组装历史 + 记忆上下文 + 群档案，按场景裁剪工具集，控制工具调用轮数（被 `@` 1 轮，主动插话 0 轮）。开启语音回复的群优先走 TTS。
-- **私聊**（[private.ts](src/chat/private.ts)）：无防抖、无触发概率、无工具循环，收到即格式化 → 追加历史 → `getLLMReply` → 分段发送。
+#### 聊天统计
+
+通过 `npm run chat:stats` 汇总当前日志。也可用 `npm run chat:stats -- logs/out.log 其他日志.gz` 读取指定的非重叠日志。统计按点名、主动插话、私聊分组，`extended` 表示本轮实际补入旧消息，`base` 表示已开启但本轮无需补入，`off` 表示关闭。
+
+每轮只记录计数、结果和耗时，不包含聊天内容或用户标识。`firstHits / firstMeasured` 只看首轮首个请求，`hits / measured` 包括工具续轮和重试。覆盖率按可计量输入加权，缺失读数不计作零命中。思考已包含在输出中。完整发送率扣除主动沉默和取消，部分发送单列。回复长度和表情比例仅供观察，语气与接话质量仍需人工判断。
+
+#### 会话行为
+
+启用智能分句的群聊和私聊在发送前用[本地分句](src/chat/smartBubbles.ts)收拢断开的短句，保留改口和转折。闲聊单条超过 20 字才尝试补分。通过本轮点名或私聊正文识别到求助时，单条超过 32 字才在步骤或明显停顿处尝试补分。两者都最多发 3 条正文，找不到合适断点时保留原句。主动插话只发一条正文。语音沿用原合成流程，整轮回退到文字时使用相同分句规则。其他回复沿用原有发送方式。
+
+闲聊时可以在正文后追加一张表情，主动插话与识别出的求助只发正文。成功发送表情后，当前会话接下来的两次回复只发正文。按回复回执计数，不受群友刷屏影响。清理会话会重置冷却。分句和表情控制均不调用模型。
+
+- 每个群和每个私聊用户各有独立的[会话队列](src/chat/sessionQueue.ts)。同一会话串行处理，新触发在上一轮结束后继续，每批最多 20 条。不同会话可以并行。
+- `botConfig.aiReply.behavior` 中除分块窗口外的开关默认关闭，可逐项回退。群聊默认等待 3.5 秒，私聊逐条处理。私聊历史只在内存保存。
+- `compactContext` 仅影响客户端组装的群聊请求，适用于该客户端使用的全部聊天模型。普通群聊保留最近 10 条，并向前保留提问铺垫、上一轮问答、提问者上一句以及之后的改口。短句、明显追问、引用、图片和多人同时提问保留原窗口。原始聊天存储、群描述、私聊和记忆检索均不裁剪。
+- `blockContext` 默认开启，设为 `false` 可恢复逐条移动的群聊窗口。只有同群相邻请求的消息对象连续重叠时才沿用旧起点，最多向前补 8 条、合计 320 个字符。超限、间隔达到 30 分钟、需补回窗口外提问或稍早问答、补入部分带图片地址时沿用本轮原窗口。不会删除本轮消息或改变工具、档案、触发和私聊逻辑。分块可能增加输入量，实际收益看服务商回传的缓存读取。清理会话时清除分块记录。
+- 精简时，普通对话中本轮发言者优先保留原前 2 条印象，其他完整档案优先保留原前 1 条。别名、关系、原窗口中确认或置顶的条目照常保留。识别到身份、关系等档案提问时恢复原档案额度。仅缩短记忆、搜索、绘图工具的说明，工具可用性、参数结构、执行权限和调用轮数保持不变。
+  - `markTargets` 在原始时间顺序中标记本轮提问。已挤出 20 条窗口的提问补在前面，保留最近的改口和取消。引用图片随提问传入。
+  - `dynamicDebounce` 让群聊按标点等待 850 或 1500 毫秒，连续触发最多防抖 3.5 秒。
+  - `mergePrivate` 合并 450 毫秒内的连续私聊消息，最多等 1.5 秒。
+  - `recentExchanges` 启用[短期追问](src/chat/context.ts)，按群保留最近 8 位单独对话者的上一轮问答，每段最多 240 字符。仅在 30 分钟内出现追问词且旧答已离开窗口时补入。清理会话会一起清理短期问答。
+  - `allowInitiativeSkip` 仅在主动插话明显不宜打扰时允许 `[SKIP]`。最新发言明确收口（如“我不想说了”）时本地跳过请求。主动插话仍等待 3.5 秒，被新的 @ 抢占时放弃。只有实际发出才计入插话次数。
+- 群聊模型各轮共享 120 秒生成预算，给最后的文本轮预留 20 秒。语音各段共享 180 秒的合成预算，剩余内容回退文字。日志按等待、生成、发送分别计时。
+- `botConfig.aiReply.memory.groupScopedAutoMemory` 默认关闭。开启后自动记忆按群独立攒批，抽取、写入、注入、检索只使用同群自动条目，来源不明的旧自动条目不展示。人工确认或置顶的条目仍共享。该设置不改变昵称索引、跟踪名单或每人总配额，不迁移已有数据。
+- `npm run chat:replay -- <备份目录> 30` 以目录内最后一天为截止日，按群、按日离线统计最近 30 天。用上次机器人发言之后的提及标记近似待答消息，只验证上下文组装，不推断线上漏回率或模型准确率。
 
 ### 格式化与发送
 
 - [format.ts](src/chat/format.ts)：CQ 码 → LLM 可读文本（表情/视频/卡片 JSON 翻译）、@ 提及与 bot 别名识别、按尺寸和子类型区分"真实照片"和"表情包"。
-- [replySender.ts](src/chat/replySender.ts)：按 `||` 切分成多个气泡，模拟逐段打字延迟顺序发送。
+- [replySender.ts](src/chat/replySender.ts)：按 `||` 切分成多个气泡，等待每段的 OneBot 回执，失败时停止，只把已确认部分记入会话。
 - [stickerMap.ts](src/chat/stickerMap.ts)：把模型输出的 `[表情: 关键词]` 替换成本地表情包 CQ 码，概率丢弃以显得更自然。
 - [storage/groupProfile.ts](src/chat/storage/groupProfile.ts)：`data/memory/group/{groupId}.json` 存 `chanceScale`（插话概率倍率）和 `profileText`（群人设），mtime/size 变化即失效缓存，面板改完立即生效。
 
@@ -175,10 +198,10 @@ yarn test                 # 关键用例：记忆（test/memory.ts）+ 回复（
 
 | 文件 | 作用 |
 | --- | --- |
-| `llm/index.ts` | 把消息 / 工具调用循环转发给外部 `nonokaService`，服务端跑推理，bot 端无状态地重建对话 |
-| `imageGen/index.ts` | 直连 OpenAI 兼容生图接口（绕开代理避免超时），重试仅针对 5xx，正则识别内容审核拒绝，超大图先用 `sharp` 压缩再编辑 |
-| `search.ts` | 联网搜索转发给 `nonokaService` |
-| `tts/index.ts` | 转发到 `nonokaService` 的 `/v1/audio/speech`，返回 base64 音频 |
+| `llm/index.ts` | 组装对话并管理工具调用轮次 |
+| `imageGen/index.ts` | 生成或编辑图片，超大图先压缩 |
+| `search.ts` | 联网搜索 |
+| `tts/index.ts` | 分段合成语音 |
 
 </details>
 
