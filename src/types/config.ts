@@ -61,6 +61,19 @@ export interface BotConfig {
       /** 每群每日搜索上限，默认 20 */
       dailyLimit?: number;
     };
+    /** 定时提醒。整块可省略，省略时按代码里的默认值走（默认开启） */
+    reminder?: {
+      /** 是否允许群聊点名时设置定时提醒，默认 true，要关得显式写 false */
+      enable?: boolean;
+      /** 白名单群号，留空则所有开了 AI 回复的群都能用 */
+      whiteGroupIds?: number[];
+      /** 单群待触发提醒上限，默认 10 */
+      maxPendingPerGroup?: number;
+      /** 单人单群待触发提醒上限，默认 3 */
+      maxPendingPerUser?: number;
+      /** 单次最长提前天数，默认 7 */
+      maxSpanDays?: number;
+    };
   };
 }
 

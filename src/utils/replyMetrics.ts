@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { STICKER_MARK } from './msgCode';
 import { printLog } from './print';
 
-type Mode = 'mention' | 'initiative' | 'private';
+type Mode = 'mention' | 'initiative' | 'private' | 'reminder';
 type Delivery = 'no_reply' | 'cancelled' | 'sent' | 'partial' | 'failed' | 'error';
 const outcomes = new Set([
   'text', 'text_after_skip', 'skip', 'allowed_skip', 'invalid_skip', 'tool_use', 'invalid_tool',

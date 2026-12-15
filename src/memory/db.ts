@@ -130,7 +130,26 @@ const BASELINE = `
  * 基线之后的增量迁移，下标 + BASELINE_VERSION + 1 即为版本号。
  * 已经发布过的条目只能追加、不能修改，否则老库和新库会长成两个样子
  */
-const MIGRATIONS: string[] = [];
+const MIGRATIONS: string[] = [
+  // v10: 群聊定时提醒任务（支持重启恢复与面板管理）
+  `
+  CREATE TABLE IF NOT EXISTS reminder (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id     INTEGER NOT NULL,
+    user_id      INTEGER NOT NULL,
+    nick         TEXT    NOT NULL,
+    task         TEXT    NOT NULL,
+    context_note TEXT    NOT NULL DEFAULT '',
+    fallback     TEXT    NOT NULL,
+    trigger_at   INTEGER NOT NULL,
+    status       TEXT    NOT NULL DEFAULT 'pending',
+    created_at   INTEGER NOT NULL,
+    finished_at  INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_reminder_due ON reminder(status, trigger_at);
+  CREATE INDEX IF NOT EXISTS idx_reminder_group ON reminder(group_id, status, trigger_at);
+  `,
+];
 
 const LATEST_VERSION = BASELINE_VERSION + MIGRATIONS.length;
 

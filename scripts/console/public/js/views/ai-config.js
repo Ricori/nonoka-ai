@@ -29,6 +29,12 @@ export function mountAiConfig(root, ctx) {
     }
     const searchDailyLimit = readInt(fields.searchDailyLimit, '每群每日搜索上限', 1);
     if (searchDailyLimit === null) return;
+    const remMaxPerGroup = readInt(fields.remMaxPerGroup, '单群待触发上限', 1, 100);
+    if (remMaxPerGroup === null) return;
+    const remMaxPerUser = readInt(fields.remMaxPerUser, '单人单群上限', 1, 20);
+    if (remMaxPerUser === null) return;
+    const remMaxSpanDays = readInt(fields.remMaxSpanDays, '最长提前天数', 1, 30);
+    if (remMaxSpanDays === null) return;
     const mentionRounds = readInt(fields.mentionRounds, '点名工具轮次', 0, 10);
     if (mentionRounds === null) return;
     const initRounds = readInt(fields.initRounds, '主动插话工具轮次', 0, 10);
@@ -68,6 +74,13 @@ export function mountAiConfig(root, ctx) {
               whiteGroupIds: fields.searchWhiteTags.getValues(),
               dailyLimit: searchDailyLimit,
             },
+            reminder: {
+              enable: fields.remEnable.checked,
+              whiteGroupIds: fields.remWhiteTags.getValues(),
+              maxPendingPerGroup: remMaxPerGroup,
+              maxPendingPerUser: remMaxPerUser,
+              maxSpanDays: remMaxSpanDays,
+            },
           },
         },
       };
@@ -105,6 +118,7 @@ export function mountAiConfig(root, ctx) {
     const ar = cfg.botConfig?.aiReply || {};
     const ig = ar.imageGen || {};
     const sr = ar.search || {};
+    const rm = ar.reminder || {};
     const mem = ar.memory || {};
 
     fields.enable.checked = !!ar.enable;
@@ -121,6 +135,12 @@ export function mountAiConfig(root, ctx) {
     fields.searchEnable.checked = sr.enable !== false;
     fields.searchDailyLimit.value = String(sr.dailyLimit ?? 20);
     fields.searchWhiteTags.setValues(sr.whiteGroupIds || []);
+
+    fields.remEnable.checked = rm.enable !== false;
+    fields.remMaxPerGroup.value = String(rm.maxPendingPerGroup ?? 10);
+    fields.remMaxPerUser.value = String(rm.maxPendingPerUser ?? 3);
+    fields.remMaxSpanDays.value = String(rm.maxSpanDays ?? 7);
+    fields.remWhiteTags.setValues(rm.whiteGroupIds || []);
 
     fields.groupScopedAutoMemory.checked = !!mem.groupScopedAutoMemory;
     fields.mentionRounds.value = String(mem.toolRounds?.mention ?? 2);
@@ -155,6 +175,11 @@ export function mountAiConfig(root, ctx) {
       searchEnable: el('input', { type: 'checkbox' }),
       searchDailyLimit: numInput(1, 20),
       searchWhiteTags: createTagInput({ placeholder: '输入群号回车添加；留空则全群可用…', numericOnly: true }),
+      remEnable: el('input', { type: 'checkbox' }),
+      remMaxPerGroup: numInput(1, 10, 100),
+      remMaxPerUser: numInput(1, 3, 20),
+      remMaxSpanDays: numInput(1, 7, 30),
+      remWhiteTags: createTagInput({ placeholder: '输入群号回车添加；留空则全群可用…', numericOnly: true }),
       groupScopedAutoMemory: el('input', { type: 'checkbox' }),
       mentionRounds: numInput(0, 2, 10),
       initRounds: numInput(0, 1, 10),
@@ -347,10 +372,44 @@ export function mountAiConfig(root, ctx) {
       ),
     );
 
+    const reminderCard = el(
+      'div',
+      { class: 'card' },
+      el(
+        'div',
+        { class: 'card-head' },
+        el('span', { class: 'section-num' }, '05'),
+        el('h2', {}, '定时提醒（Reminder）'),
+        el('span', { class: 'sp' }),
+        el('label', { class: 'switch' }, fields.remEnable, el('span', { class: 'slider' })),
+      ),
+      el('p', { class: 'card-desc' }, '群聊点名时支持单次定时提醒与到点唤醒查讯；仅允许本人设置与取消，不支持循环打卡。'),
+      el(
+        'div',
+        { class: 'grid-3', style: { marginBottom: '14px' } },
+        fieldBox('单群待触发上限（条）', fields.remMaxPerGroup),
+        fieldBox('单人单群上限（条）', fields.remMaxPerUser),
+        fieldBox('最长提前天数（天）', fields.remMaxSpanDays),
+      ),
+      el(
+        'div',
+        { class: 'form-row top' },
+        el('label', {}, '白名单群号'),
+        el(
+          'div',
+          {},
+          fields.remWhiteTags.el,
+          el('div', { class: 'hint', style: { marginTop: '5px' } }, '留空则所有开启 AI 回复的群均可使用定时提醒；填写后仅白名单群可用'),
+          quickRow(fields.remWhiteTags),
+        ),
+      ),
+    );
+
     root.appendChild(basicCard);
     root.appendChild(imageGenCard);
     root.appendChild(searchCard);
     root.appendChild(memoryCard);
+    root.appendChild(reminderCard);
     fill(cfg);
   }
 

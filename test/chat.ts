@@ -12,6 +12,7 @@ import { summarize } from '../scripts/chatStats';
 import { compactTool } from '@/chat/compactTools';
 import { MEMORY_TOOLS } from '@/memory/tools';
 import { getImageTools } from '@/tools/imageGen';
+import { REMINDER_TOOL } from '@/tools/reminder';
 import { SessionQueue } from '@/chat/sessionQueue';
 import { generateGroupReply } from '@/chat/generateReply';
 import { getLLMReplyWithTools } from '@/service/llm';
@@ -30,13 +31,13 @@ import { formatAssistantMessage } from '@/chat/format';
 
 const pacing = { initiative: false, allowSticker: true };
 {
-  const full = [...MEMORY_TOOLS, ...getImageTools(true)];
+  const full = [...MEMORY_TOOLS, ...getImageTools(true), REMINDER_TOOL];
   const before = structuredClone(full);
   const compact = full.map(compactTool);
   const schema = (tools: typeof full) => JSON.stringify(tools, (key,v) => key === 'description' ? undefined : v);
   assert.deepEqual(full,before);
   assert.equal(schema(compact),schema(full));
-  assert.equal(compact.length,4);
+  assert.equal(compact.length,5);
   for (const [i,tool] of compact.entries()) assert.ok(JSON.stringify(tool).length < JSON.stringify(full[i]).length);
   assert.match(compact.find(t=>t.name==='draw_image')!.description,/勿声称完成/);
   const other = { ...full[0], name: 'unrecognized' };
@@ -324,6 +325,7 @@ try {
   assert.equal(mentionCall.allowTools, true);
   assert.equal(mentionCall.enableSearch, true);
   assert.ok(mentionCall.tools?.some((t) => t.name === 'draw_image'));
+  assert.ok(mentionCall.tools?.some((t) => t.name === 'reminder'));
   assert.equal(mentionCall.tools?.[0].description, compactTool(MEMORY_TOOLS[0]).description);
   mentionCall.reply('收到');
   await mentionCompactTools;

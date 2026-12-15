@@ -25,6 +25,19 @@ const descriptions = new Map<string, [string, Record<string, string>]>([
     prompt: '描述修改后的画面，不写年龄或年级。',
     caption,
   }]],
+  ['reminder', [
+    '管理本群单次定时提醒/定时查询（1 分钟～7 天，不支持循环）。到点系统会自动唤醒你结合当时聊天并可联网查后再 @ 对方，现在别提前执行。系统时间为东京时间，群友未注时区默认按北京时间（+08:00），相对时间优先用 delay_minutes。',
+    {
+      action: 'set 新建 / list 查看 / cancel 取消（改时间先 cancel 再 set）。',
+      delay_minutes: 'set 可选：多少分钟后触发，相对时间优先用此项。',
+      at: 'set 可选：绝对时间如 YYYY-MM-DD HH:mm 或 HH:mm，缺省按北京时间，日本时间附 +09:00。',
+      task: 'set 必填：到点要提醒或要查的事，80 字内。',
+      context_note: 'set 可选：当时的简短背景备注，120 字内。',
+      fallback: 'set 可选：服务异常时的兜底台词，60 字内，勿写 @。',
+      id: 'cancel 可选：要取消的提醒 ID，对方仅有一条时可省。',
+      for_user: '多人同时提问时选填目标群友昵称。',
+    },
+  ]],
 ]);
 
 /** 只替换说明，复用已有字段、枚举和必填约束，不修改共享的原始工具。 */

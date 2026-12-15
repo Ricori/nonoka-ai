@@ -3,6 +3,7 @@ import bot from '@/bot';
 import { botConfig, updateBotConfig } from '@/config';
 import messageStorage from '@/chat/storage/message';
 import { IMAGE_GEN_DEFAULTS } from '@/tools/imageGen';
+import { REMINDER_DEFAULTS } from '@/tools/reminder';
 import { SEARCH_DEFAULTS } from '@/tools/search';
 import { printLog } from '@/utils/print';
 import { readJsonBody, sendJson } from '../http';
@@ -70,6 +71,28 @@ function parseSearch(raw: unknown) {
   };
 }
 
+function parseReminder(raw: unknown) {
+  if (!isPlainObject(raw)) return { error: 'reminder 配置格式无效' };
+  if (typeof raw.enable !== 'boolean') return { error: '定时提醒开关必须为布尔值' };
+  const whiteGroupIds = parseIdList(raw.whiteGroupIds ?? []);
+  if (!whiteGroupIds) return { error: '定时提醒白名单群号必须为正整数数组' };
+  const maxPendingPerGroup = parseIntInRange(raw.maxPendingPerGroup, 1, 100);
+  if (maxPendingPerGroup === null) return { error: '单群待触发上限必须为 1~100 的整数' };
+  const maxPendingPerUser = parseIntInRange(raw.maxPendingPerUser, 1, 20);
+  if (maxPendingPerUser === null) return { error: '单人单群上限必须为 1~20 的整数' };
+  const maxSpanDays = parseIntInRange(raw.maxSpanDays, 1, 30);
+  if (maxSpanDays === null) return { error: '最长提前天数必须为 1~30 的整数' };
+  return {
+    value: {
+      enable: raw.enable,
+      whiteGroupIds,
+      maxPendingPerGroup,
+      maxPendingPerUser,
+      maxSpanDays,
+    },
+  };
+}
+
 function parseMemory(raw: unknown) {
   if (!isPlainObject(raw)) return { error: 'memory 配置格式无效' };
   if (typeof raw.groupScopedAutoMemory !== 'boolean') {
@@ -104,7 +127,7 @@ function parseMemory(raw: unknown) {
 function redactConfig() {
   const {
     enable, blackList, initiativeList, voiceList = [],
-    memory = {}, imageGen = {}, search = {},
+    memory = {}, imageGen = {}, search = {}, reminder = {},
   } = botConfig.aiReply;
   return {
     botConfig: {
@@ -134,6 +157,13 @@ function redactConfig() {
           enable: search.enable ?? SEARCH_DEFAULTS.enable,
           whiteGroupIds: search.whiteGroupIds ?? [],
           dailyLimit: search.dailyLimit ?? SEARCH_DEFAULTS.dailyLimit,
+        },
+        reminder: {
+          enable: reminder.enable ?? REMINDER_DEFAULTS.enable,
+          whiteGroupIds: reminder.whiteGroupIds ?? [],
+          maxPendingPerGroup: reminder.maxPendingPerGroup ?? REMINDER_DEFAULTS.maxPendingPerGroup,
+          maxPendingPerUser: reminder.maxPendingPerUser ?? REMINDER_DEFAULTS.maxPendingPerUser,
+          maxSpanDays: reminder.maxSpanDays ?? REMINDER_DEFAULTS.maxSpanDays,
         },
       },
     },
@@ -178,7 +208,8 @@ export async function handleConfigRoute(
     const parsedMemory = ar.memory === undefined ? null : parseMemory(ar.memory);
     const parsedImageGen = ar.imageGen === undefined ? null : parseImageGen(ar.imageGen);
     const parsedSearch = ar.search === undefined ? null : parseSearch(ar.search);
-    const firstError = parsedMemory?.error ?? parsedImageGen?.error ?? parsedSearch?.error;
+    const parsedReminder = ar.reminder === undefined ? null : parseReminder(ar.reminder);
+    const firstError = parsedMemory?.error ?? parsedImageGen?.error ?? parsedSearch?.error ?? parsedReminder?.error;
     if (firstError) {
       sendJson(res, 400, { error: firstError });
       return true;
@@ -196,6 +227,7 @@ export async function handleConfigRoute(
         ...(parsedMemory?.value ? { memory: { ...current.aiReply.memory, ...parsedMemory.value } } : {}),
         ...(parsedImageGen?.value ? { imageGen: { ...current.aiReply.imageGen, ...parsedImageGen.value } } : {}),
         ...(parsedSearch?.value ? { search: parsedSearch.value } : {}),
+        ...(parsedReminder?.value ? { reminder: parsedReminder.value } : {}),
       },
     }));
     printLog('[AdminPanel] 配置已通过管理面板更新');

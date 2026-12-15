@@ -36,14 +36,14 @@ function line(group: number, user: number, body: string): number {
 }
 
 try {
-  // v1~v8 已压平进 v9 基线：停在老版本的库直接拒绝，不能带着 topic 表继续跑
+  // v1~v8 已压平进 v9 基线，新库自动迁移到 v10：停在老版本的库直接拒绝
   const legacyPath = path.join(dir, 'legacy.db');
   const legacyDb = createMemoryDb(legacyPath);
-  assert.equal(getMeta(legacyDb, 'schema_version'), '9');
+  assert.equal(getMeta(legacyDb, 'schema_version'), '10');
   setMeta(legacyDb, 'schema_version', '8');
   legacyDb.close();
   assert.throws(() => createMemoryDb(legacyPath), /低于基线 v9/);
-  console.log('✓ 新库落到 v9 基线，老库拒绝打开');
+  console.log('✓ 新库自动迁移至最新 schema，老库拒绝打开');
 
   assert.deepEqual(parseBackupLine('[111][雨漫]说：我周末要去爬山\r'), {
     userId: 111, nick: '雨漫', text: '[雨漫]说：我周末要去爬山', body: '我周末要去爬山',

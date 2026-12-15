@@ -11,6 +11,10 @@ import { getMentionedUserIds } from '@/memory/identity/mention';
 import {
   getDrawNotice, getImageTools, isDrawing, isImageGenEnabled, isImageTool, runImageTool,
 } from '@/tools/imageGen';
+import {
+  formatBeijingShort, getReminderNotice, isReminderEnabled, isReminderTool, REMINDER_TOOL,
+  runReminderTool, type ReminderRecord, type ReminderRequester,
+} from '@/tools/reminder';
 import { canSearch, noteSearchUsed } from '@/tools/search';
 import messageStorage from './storage/message';
 import { explicitlyClosed, replyHistory } from './context';
@@ -19,18 +23,34 @@ import groupProfileStorage from './storage/groupProfile';
 import { sendSegmentedReply } from './replySender';
 import {
   formatAssistantMessage, formatDrawNoticeMessage,
-  formatInitiativePromptMessage, formatUserMemoryPromptMessage,
+  formatInitiativePromptMessage, formatReminderNoticeMessage,
+  formatReminderWakeupMessage, formatUserMemoryPromptMessage,
 } from './format';
 
-/** 按群配置与当前状态组装本轮可用工具集：主动插话仅给记忆工具，不触发画图 */
+/** 按群配置与当前状态组装本轮可用工具集：主动插话仅给记忆工具，不触发画图或定时提醒 */
 function buildTools(groupId: number, srcImgUrl?: string, isInitiativeReply = false): ToolDef[] {
-  // 还在画的这一轮不给画图工具——不该排队画第二张；主动插话也不开放画图
+  // 还在画的这一轮不给画图工具——不该排队画第二张；主动插话也不开放画图与提醒
   const canDraw = !isInitiativeReply && isImageGenEnabled(groupId) && !isDrawing(groupId);
+  const canRemind = !isInitiativeReply && isReminderEnabled(groupId);
   const tools = [
     ...MEMORY_TOOLS,
     ...(canDraw ? getImageTools(!!srcImgUrl) : []),
+    ...(canRemind ? [REMINDER_TOOL] : []),
   ];
   return tools.map(compactTool);
+}
+
+/** 从本轮提问消息提取提问者身份，供 reminder 工具锁定提醒对象 */
+function extractRequesters(groupId: number, targets: FormattedMessage[]): ReminderRequester[] {
+  const seen = new Map<number, string>();
+  for (const m of targets) {
+    if (m.role === 'user' && m.userId > 0) {
+      const match = m.message.match(/^\[([^\]]+)\]/);
+      const nick = match?.[1]?.trim() || memoryStore.getNickName(m.userId, groupId) || String(m.userId);
+      seen.set(m.userId, nick);
+    }
+  }
+  return [...seen.entries()].map(([userId, nick]) => ({ userId, nick }));
 }
 
 /** 会主动插话、却还没写群档案的群，先按陌生群对待，免得把主场的语气带过去 */
@@ -119,6 +139,13 @@ export async function generateGroupReply(
     messages.push(formatDrawNoticeMessage(drawNotice));
   }
 
+  // 提问者已有待触发提醒时附轻量摘要，方便取消或改时间
+  const requesters = isInitiativeReply ? [] : extractRequesters(groupId, targets);
+  if (!isInitiativeReply && requesters.length) {
+    const reminderNotice = getReminderNotice(groupId, requesters.map((r) => r.userId));
+    if (reminderNotice) messages.push(formatReminderNoticeMessage(reminderNotice));
+  }
+
   const context = getGroupContext(groupId);
   const rounds = getToolRounds(isInitiativeReply);
   const target = targets.at(-1);
@@ -143,6 +170,9 @@ export async function generateGroupReply(
           },
         });
       }
+      if (isReminderTool(name)) {
+        return runReminderTool(groupId, input, { requesters });
+      }
       return runMemoryTool(groupId, name, input);
     },
     rounds,
@@ -165,5 +195,72 @@ export async function generateGroupReply(
   return {
     ...formatAssistantMessage(reply.text, isInitiativeReply, initiativeChance, toolCalls, mentionedUserIds.length),
     replyProfile: reply.replyProfile,
+  };
+}
+
+export type ReminderReplyResult =
+  | { kind: 'reply'; message: FormattedMessage & Pick<ChatReply, 'replyProfile'> }
+  | { kind: 'skip' }
+  | { kind: 'failed' };
+
+/** 定时任务到期唤醒：带上当前群聊窗口、当事人档案与联网/记忆查询能力，禁用 reminder 防套娃 */
+export async function generateReminderReply(reminder: ReminderRecord): Promise<ReminderReplyResult> {
+  const { groupId, userId, nick } = reminder;
+  const history = messageStorage.getGroupChatConversations(groupId);
+  const recentUserIds = [...new Set(
+    history.slice(-10).filter((m) => m.role === 'user' && m.userId > 0).map((m) => m.userId),
+  )];
+  const fullUserIds = [...new Set([userId, ...recentUserIds.slice(-3)])];
+  const userMemoryContext = memoryStore.getMemoryContext(groupId, fullUserIds, recentUserIds);
+  const userMemoryPrompt = formatUserMemoryPromptMessage(userMemoryContext, true);
+
+  const messages: FormattedMessage[] = [
+    ...history,
+    ...(userMemoryPrompt ? [userMemoryPrompt] : []),
+    formatReminderWakeupMessage({
+      nick,
+      task: reminder.task,
+      contextNote: reminder.contextNote,
+      createdAtText: formatBeijingShort(reminder.createdAt),
+    }),
+  ];
+
+  const context = getGroupContext(groupId);
+  const rounds = getToolRounds(false) > 0 ? 1 : 0;
+  const enableSearch = rounds > 0 && canSearch(groupId);
+  const tools = MEMORY_TOOLS.map(compactTool);
+
+  let toolCalls = 0;
+  const reply = await getLLMReplyWithTools(
+    messages,
+    context,
+    tools,
+    (name, input) => {
+      toolCalls += 1;
+      return runMemoryTool(groupId, name, input);
+    },
+    rounds,
+    true,
+    `group:${groupId}`,
+    {
+      enableSearch,
+      onSearchUsed: (count) => {
+        toolCalls += count;
+        noteSearchUsed(groupId, count);
+      },
+    },
+  );
+
+  if (!reply) return { kind: 'failed' };
+  if (reply.text.trim() === '[SKIP]') {
+    printLog(`[GenerateReminder] group=${groupId} id=${reminder.id} outcome=skip`);
+    return { kind: 'skip' };
+  }
+  return {
+    kind: 'reply',
+    message: {
+      ...formatAssistantMessage(reply.text, false, null, toolCalls),
+      replyProfile: reply.replyProfile,
+    },
   };
 }

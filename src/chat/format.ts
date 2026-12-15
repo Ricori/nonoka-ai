@@ -166,6 +166,35 @@ export function formatDrawNoticeMessage(notice: string): FormattedMessage {
   };
 }
 
+/** 提问者当前在本群的待触发提醒摘要，方便对方要求取消或改时间 */
+export function formatReminderNoticeMessage(notice: string): FormattedMessage {
+  return {
+    role: 'user',
+    userId: 0,
+    isMentionMe: false,
+    message: `（System：${notice}）`,
+  };
+}
+
+/** 定时任务到期时的唤醒提示：引导乃乃香结合当前聊天与实时查询完成托付 */
+export function formatReminderWakeupMessage(params: {
+  nick: string;
+  task: string;
+  contextNote: string;
+  createdAtText: string;
+}): FormattedMessage {
+  const note = params.contextNote ? `（当时背景：${params.contextNote}）` : '';
+  return {
+    role: 'user',
+    userId: 0,
+    isMentionMe: false,
+    message: `（System：【定时提醒到期】你在北京时间 ${params.createdAtText} 答应过 [${params.nick}]：${params.task}${note}。`
+      + '请结合上面最新的群聊记录自然开口完成这次提醒，系统会自动在第一条消息前 @ 对方，不要自己写 @。'
+      + '若需要了解最新动态（如开播、赛况、天气、维护状态等）可直接联网查询后再说；'
+      + '若从最新聊天看出事情明显已经办妥或对方已取消，可顺嘴打趣收尾，或仅在明显不宜打扰时输出 [SKIP]。）',
+  };
+}
+
 export function formatUserMemoryPromptMessage(userMemoryContext: string, marked = false): FormattedMessage | null {
   if (userMemoryContext === '') return null;
   return {

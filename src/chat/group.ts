@@ -4,23 +4,29 @@ import { GroupMessageData, SimpleMessageData } from '@/types/event';
 import { getReplyMsgId, hasReply } from '@/utils/function';
 import type { FormattedMessage } from '@/types/message';
 import { printLog } from '@/utils/print';
-import { getRecordCode } from '@/utils/msgCode';
+import { getAtCode, getRecordCode } from '@/utils/msgCode';
 import { sendSegmentedVoice } from '@/service/tts';
 import memoryExtractor from '@/memory/extract';
 import aliasIndex from '@/memory/identity/aliasIndex';
 import { isDrawing } from '@/tools/imageGen';
+import {
+  REMINDER_EXPIRE_GRACE_MS, reminderStore, type ReminderRecord, type ReminderStore,
+} from '@/tools/reminder';
 import { measureTurn, noteCancelled, noteDelivery } from '@/utils/replyMetrics';
 import messageStorage from './storage/message';
-import { formatMessage } from './format';
+import { formatAssistantMessage, formatMessage } from './format';
 import { sendSegmentedReply, type SmartPacing } from './replySender';
 import { smartPacing } from './smartBubbles';
 import { dropStickerPlaceholder } from './stickerMap';
 import { GroupReplyTrigger } from './trigger';
-import { generateGroupReply } from './generateReply';
+import { generateGroupReply, generateReminderReply } from './generateReply';
 import { SessionQueue } from './sessionQueue';
 
 interface GroupTurn {
   target?: FormattedMessage;
+  reminder?: ReminderRecord;
+  reminderDone?: () => void;
+  reminderStore?: ReminderStore;
   chance: number | null;
   started: number;
 }
@@ -34,7 +40,7 @@ class GroupChatHandler {
   private trigger = new GroupReplyTrigger();
 
   private replies = new SessionQueue<GroupTurn>(
-    (id, turns) => measureTurn(turns.some((t) => t.target) ? 'mention' : 'initiative', () => this.processReply(id, turns)),
+    (id, turns) => this.processBatch(id, turns),
     3500,
   );
 
@@ -100,6 +106,102 @@ class GroupChatHandler {
     }
   }
 
+  enqueueReminder(reminder: ReminderRecord, store: ReminderStore = reminderStore): Promise<void> {
+    return new Promise((resolve) => {
+      this.replies.enqueue(reminder.groupId, {
+        reminder,
+        reminderDone: resolve,
+        reminderStore: store,
+        chance: null,
+        started: Date.now(),
+      }, 0);
+    });
+  }
+
+  private async processBatch(groupId: number, turns: GroupTurn[]) {
+    const reminderTurns = turns.filter((t): t is GroupTurn & { reminder: ReminderRecord } => !!t.reminder);
+    const chatTurns = turns.filter((t) => !t.reminder);
+
+    try {
+      if (chatTurns.length) {
+        const mode = chatTurns.some((t) => t.target) ? 'mention' : 'initiative';
+        await measureTurn(mode, () => this.processReply(groupId, chatTurns));
+      }
+      for (const turn of reminderTurns) {
+        try {
+          await measureTurn('reminder', () => this.processReminder(groupId, turn.reminder, turn.reminderStore ?? reminderStore));
+        } finally {
+          turn.reminderDone?.();
+        }
+      }
+    } catch (error) {
+      // 确保异常路径也不会悬挂 reminderDone
+      reminderTurns.forEach((turn) => turn.reminderDone?.());
+      throw error;
+    }
+  }
+
+  private async processReminder(groupId: number, reminder: ReminderRecord, store: ReminderStore) {
+    const latest = store.get(reminder.id);
+    if (!latest || latest.status !== 'pending') return;
+
+    const now = Date.now();
+    if (!enabled(groupId)) {
+      store.finish(reminder.id, 'expired', now);
+      printLog(`[Reminder] group=${groupId} id=${reminder.id} expired (group disabled)`);
+      return;
+    }
+
+    if (now - latest.triggerAt > REMINDER_EXPIRE_GRACE_MS) {
+      store.finish(reminder.id, 'expired', now);
+      printLog(`[Reminder] group=${groupId} id=${reminder.id} expired (past grace window)`);
+      return;
+    }
+
+    const started = Date.now();
+    const result = await generateReminderReply(latest);
+    const generated = Date.now();
+
+    if (result.kind === 'skip') {
+      store.finish(reminder.id, 'skipped', generated);
+      printLog(`[Reminder] group=${groupId} id=${reminder.id} generate_ms=${generated - started} outcome=skipped`);
+      return;
+    }
+
+    // 醒来期间若被用户/面板取消，不再投递
+    if (store.get(reminder.id)?.status !== 'pending') return;
+
+    const isFallback = result.kind === 'failed';
+    const replyText = isFallback ? latest.fallback : result.message.message;
+    const pacing = !isFallback && result.message.replyProfile === 'smart'
+      ? smartPacing([`[${latest.nick}]说：${latest.task}`], messageStorage.canSendSticker('group', groupId))
+      : undefined;
+
+    let first = true;
+    const atPrefix = `${getAtCode(String(latest.userId))} `;
+    const sendWithAt = (msg: string) => {
+      const out = first ? `${atPrefix}${msg}` : msg;
+      first = false;
+      return bot.sendGroupMsg(groupId, out);
+    };
+
+    const sent = await sendSegmentedReply(replyText, sendWithAt, pacing, noteDelivery);
+    if (sent) {
+      store.finish(reminder.id, 'sent', Date.now());
+      if (isFallback) {
+        messageStorage.addGroupChatConversations(groupId, formatAssistantMessage(sent));
+      } else {
+        const { replyProfile, ...msg } = result.message;
+        messageStorage.addGroupChatConversations(groupId, { ...msg, message: sent });
+      }
+    }
+    const content = (sent || replyText).replace(/\r?\n/g, '\\n');
+    printLog(
+      `[Reminder] group=${groupId} id=${reminder.id} mode=${isFallback ? 'fallback' : 'agent'} `
+      + `generate_ms=${generated - started} send_ms=${Date.now() - generated} sent=${!!sent} reply=${content}`,
+    );
+  }
+
   private async processReply(groupId: number, turns: GroupTurn[]) {
     const targets = turns.flatMap((t) => (t.target ? [t.target] : []));
     const initiative = !targets.length;
@@ -161,4 +263,8 @@ const groupChatHandler = new GroupChatHandler();
 
 export function handleGroupMessage(data: GroupMessageData) {
   return groupChatHandler.handle(data);
+}
+
+export function handleGroupReminder(reminder: ReminderRecord, store: ReminderStore = reminderStore) {
+  return groupChatHandler.enqueueReminder(reminder, store);
 }

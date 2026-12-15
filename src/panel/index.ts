@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { printError, printLog } from '@/utils/print';
 import { handleConfigRoute } from './routes/config';
 import { handleMemoryRoute } from './routes/memory';
+import { handleReminderRoute } from './routes/reminder';
 
 const CONSOLE_PORT = Number(process.env.CONSOLE_PORT || 9615);
 
@@ -99,6 +100,7 @@ export class AdminPanel {
 
     if (await handleConfigRoute(req, res, url)) return;
     if (await handleMemoryRoute(req, res, url)) return;
+    if (await handleReminderRoute(req, res, url)) return;
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'not found' }));

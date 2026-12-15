@@ -3,6 +3,7 @@ import { mountOverview } from './views/overview.js';
 import { mountAiConfig } from './views/ai-config.js';
 import { mountAiGroups } from './views/ai-groups.js';
 import { mountAiMemory } from './views/ai-memory.js';
+import { mountAiReminders } from './views/ai-reminders.js';
 import { mountAssistantPush } from './views/assistant-push.js';
 import { mountAssistantFeatures } from './views/assistant-features.js';
 import { mountAssistantMessages } from './views/assistant-messages.js';
@@ -14,6 +15,7 @@ const ROUTES = {
   'ai-config': mountAiConfig,
   'ai-groups': mountAiGroups,
   'ai-memory': mountAiMemory,
+  'ai-reminders': mountAiReminders,
   'assistant-push': mountAssistantPush,
   'assistant-features': mountAssistantFeatures,
   'assistant-messages': mountAssistantMessages,

@@ -34,6 +34,13 @@
         "enable": true,
         "whiteGroupIds": [],
         "dailyLimit": 20
+      },
+      "reminder": {
+        "enable": true,
+        "whiteGroupIds": [],
+        "maxPendingPerGroup": 10,
+        "maxPendingPerUser": 3,
+        "maxSpanDays": 7
       }
     }
   }

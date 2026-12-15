@@ -6,6 +6,7 @@ import { AdminPanel } from '@/panel';
 import scheduler from '@/tasks/scheduler';
 import SystemCleanupJob from '@/tasks/clean';
 import MemoryConsolidateJob from '@/tasks/memoryConsolidate';
+import ReminderTickJob from '@/tasks/reminder';
 import { printLog } from '@/utils/print';
 
 // 聊天备份导入记忆检索索引，跑完再接消息，避免定时巩固读到旧索引
@@ -16,6 +17,7 @@ printLog('[ReplyStats] version=2');
 scheduler.loadJob([
   SystemCleanupJob,
   MemoryConsolidateJob,
+  ReminderTickJob,
 ]);
 
 // 单页管理面板

@@ -40,6 +40,9 @@ try {
   assert.deepEqual(initial.botConfig.aiReply.search, {
     enable: true, whiteGroupIds: [], dailyLimit: 20,
   });
+  assert.deepEqual(initial.botConfig.aiReply.reminder, {
+    enable: true, whiteGroupIds: [], maxPendingPerGroup: 10, maxPendingPerUser: 3, maxSpanDays: 7,
+  });
   assert.deepEqual(initial.botConfig.aiReply.memory, {
     groupScopedAutoMemory: false,
     toolRounds: { mention: 2, initiative: 1 },
@@ -70,12 +73,16 @@ try {
     },
     imageGen: { enable: true, whiteGroupIds: [111, 111], dailyLimit: 20, cooldownSec: 30, size: '1024x1536' },
     search: { enable: false, whiteGroupIds: [222, 222], dailyLimit: 35 },
+    reminder: { enable: false, whiteGroupIds: [333, 333], maxPendingPerGroup: 15, maxPendingPerUser: 4, maxSpanDays: 14 },
   }, true);
   assert.deepEqual(full.botConfig.aiReply.imageGen, {
     enable: true, whiteGroupIds: [111], dailyLimit: 20, cooldownSec: 30, size: '1024x1536',
   });
   assert.deepEqual(full.botConfig.aiReply.search, {
     enable: false, whiteGroupIds: [222], dailyLimit: 35,
+  });
+  assert.deepEqual(full.botConfig.aiReply.reminder, {
+    enable: false, whiteGroupIds: [333], maxPendingPerGroup: 15, maxPendingPerUser: 4, maxSpanDays: 14,
   });
   assert.deepEqual(full.botConfig.aiReply.memory, {
     groupScopedAutoMemory: true,
@@ -92,6 +99,14 @@ try {
   await request({ ...base, imageGen: { enable: true, whiteGroupIds: [], dailyLimit: 15, cooldownSec: -1, size: '1024x1024' } }, true, 400);
   await request({ ...base, imageGen: { enable: true, whiteGroupIds: [], dailyLimit: 15, cooldownSec: 30, size: 'large' } }, true, 400);
   await request({ ...base, search: { enable: true, whiteGroupIds: [], dailyLimit: 0 } }, true, 400);
+  await request({
+    ...base,
+    reminder: { enable: true, whiteGroupIds: [], maxPendingPerGroup: 0, maxPendingPerUser: 3, maxSpanDays: 7 },
+  }, true, 400);
+  await request({
+    ...base,
+    reminder: { enable: true, whiteGroupIds: [], maxPendingPerGroup: 10, maxPendingPerUser: 3, maxSpanDays: 31 },
+  }, true, 400);
   await request({
     ...base,
     memory: { groupScopedAutoMemory: false, toolRounds: { mention: 11, initiative: 0 }, extractThreshold: 10, extractCooldownMin: 60 },
