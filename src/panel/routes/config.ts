@@ -9,21 +9,10 @@ import { readJsonBody, sendJson } from '../http';
 
 const MEMORY_DEFAULTS = {
   groupScopedAutoMemory: false,
-  toolRounds: { mention: 1, initiative: 0 },
-  extractThreshold: 10,
-  extractCooldownMin: 240,
+  toolRounds: { mention: 2, initiative: 1 },
+  extractThreshold: 6,
+  extractCooldownMin: 120,
 } as const;
-
-const BEHAVIOR_KEYS = [
-  'compactContext',
-  'markTargets',
-  'dynamicDebounce',
-  'mergePrivate',
-  'recentExchanges',
-  'allowInitiativeSkip',
-] as const;
-
-type BehaviorKey = typeof BEHAVIOR_KEYS[number];
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
@@ -111,21 +100,11 @@ function parseMemory(raw: unknown) {
   };
 }
 
-function parseBehavior(raw: unknown) {
-  if (!isPlainObject(raw)) return { error: 'behavior 配置格式无效' };
-  const value = {} as Record<BehaviorKey, boolean>;
-  for (const key of BEHAVIOR_KEYS) {
-    if (typeof raw[key] !== 'boolean') return { error: `行为开关 ${key} 必须为布尔值` };
-    value[key] = raw[key] as boolean;
-  }
-  return { value };
-}
-
 /** 只暴露面板可编辑的 AI 回复配置，不泄露 wsConfig / nonokaService */
 function redactConfig() {
   const {
     enable, blackList, initiativeList, voiceList = [],
-    behavior = {}, memory = {}, imageGen = {}, search = {},
+    memory = {}, imageGen = {}, search = {},
   } = botConfig.aiReply;
   return {
     botConfig: {
@@ -134,14 +113,6 @@ function redactConfig() {
         blackList,
         initiativeList,
         voiceList,
-        behavior: {
-          compactContext: !!behavior.compactContext,
-          markTargets: !!behavior.markTargets,
-          dynamicDebounce: !!behavior.dynamicDebounce,
-          mergePrivate: !!behavior.mergePrivate,
-          recentExchanges: !!behavior.recentExchanges,
-          allowInitiativeSkip: !!behavior.allowInitiativeSkip,
-        },
         memory: {
           groupScopedAutoMemory: !!memory.groupScopedAutoMemory,
           toolRounds: {
@@ -204,11 +175,10 @@ export async function handleConfigRoute(
       return true;
     }
 
-    const parsedBehavior = ar.behavior === undefined ? null : parseBehavior(ar.behavior);
     const parsedMemory = ar.memory === undefined ? null : parseMemory(ar.memory);
     const parsedImageGen = ar.imageGen === undefined ? null : parseImageGen(ar.imageGen);
     const parsedSearch = ar.search === undefined ? null : parseSearch(ar.search);
-    const firstError = parsedBehavior?.error ?? parsedMemory?.error ?? parsedImageGen?.error ?? parsedSearch?.error;
+    const firstError = parsedMemory?.error ?? parsedImageGen?.error ?? parsedSearch?.error;
     if (firstError) {
       sendJson(res, 400, { error: firstError });
       return true;
@@ -223,10 +193,9 @@ export async function handleConfigRoute(
         blackList,
         initiativeList,
         voiceList,
-        ...(parsedBehavior?.value ? { behavior: { ...current.aiReply.behavior, ...parsedBehavior.value } } : {}),
         ...(parsedMemory?.value ? { memory: { ...current.aiReply.memory, ...parsedMemory.value } } : {}),
         ...(parsedImageGen?.value ? { imageGen: { ...current.aiReply.imageGen, ...parsedImageGen.value } } : {}),
-        ...(parsedSearch?.value ? { search: { ...current.aiReply.search, ...parsedSearch.value } } : {}),
+        ...(parsedSearch?.value ? { search: parsedSearch.value } : {}),
       },
     }));
     printLog('[AdminPanel] 配置已通过管理面板更新');

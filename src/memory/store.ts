@@ -345,14 +345,10 @@ class MemoryStore {
     fullIds: number[],
     briefIds: number[] = [],
     db = this.db(),
-    focus?: ReadonlySet<number>,
   ): string {
     const full = new Set(fullIds);
     return [
-      ...[...full].map((userId) => {
-        const limit = focus?.has(userId) ? 2 : 1;
-        return this.formatMemoryLine(userId, groupId, db, false, focus ? limit : MAX_INJECT_TRAITS);
-      }),
+      ...[...full].map((userId) => this.formatMemoryLine(userId, groupId, db, false)),
       ...[...new Set(briefIds)].filter((id) => !full.has(id)).map((userId) => this.formatMemoryLine(userId, groupId, db, true)),
     ]
       .filter((line): line is string => line !== null)
@@ -365,7 +361,6 @@ class MemoryStore {
     groupId: number | null,
     db = this.db(),
     brief = false,
-    traitLimit = MAX_INJECT_TRAITS,
   ): string | null {
     const nickName = this.getNickName(userId, groupId, db);
     const items = this.listUserMemories(userId, db)
@@ -379,8 +374,6 @@ class MemoryStore {
     const traitList = brief ? [] : items
       .filter((i) => i.kind === 'trait' || i.kind === 'episode')
       .slice(0, MAX_INJECT_TRAITS)
-      // 先按原有规则选取可见条目，精简时不挤掉原本能看到的置顶和人工确认项。
-      .filter((item, index) => index < traitLimit || item.pinned || item.verified)
       .map((i) => i.text);
 
     if (!nickName) return null;

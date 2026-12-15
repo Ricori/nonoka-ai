@@ -10,7 +10,6 @@ import { sendSegmentedReply } from './replySender';
 import { smartPacing } from './smartBubbles';
 import { formatAssistantMessage, formatMessage } from './format';
 import { SessionQueue } from './sessionQueue';
-import { CONTEXT_SIZE } from './context';
 
 async function processPrivate(userId: number, batch: FormattedMessage[]) {
   if (!botConfig.aiReply.enable) return;
@@ -32,7 +31,6 @@ async function processPrivate(userId: number, batch: FormattedMessage[]) {
 const replies = new SessionQueue<FormattedMessage>(
   (id, batch) => measureTurn('private', () => processPrivate(id, batch)),
   1500,
-  () => (botConfig.aiReply.behavior?.mergePrivate ? CONTEXT_SIZE : 1),
 );
 
 export function handlePrivateMessage(data: PrivateMessageData) {
@@ -44,5 +42,5 @@ export function handlePrivateMessage(data: PrivateMessageData) {
     rawMessage: data.message,
     cleanImage: false,
   });
-  replies.enqueue(data.user_id, message, botConfig.aiReply.behavior?.mergePrivate ? 450 : 0);
+  replies.enqueue(data.user_id, message, 450);
 }

@@ -1,10 +1,13 @@
 import { botConfig } from '@/config';
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
+import axios from 'axios';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createMemoryDb, getMeta, setMeta } from '@/memory/db';
 import memoryStore from '@/memory/store';
+import { isSelfMemoryCandidate, MemoryExtractor } from '@/memory/extract';
 import { recallChat, recallMemory } from '@/memory/retrieve';
 import { recallChatEvidence, recallMemoryEvidence } from '@/memory/recallEvidence';
 import { formatEvidence } from '@/memory/evidence';
@@ -108,23 +111,19 @@ try {
   saveEmbeddings(db, 'memory', [{ refId: local, vec }]);
   assert.match(memoryStore.getMemoryContext(1, [78], [], db), /音乐节/);
   assert.doesNotMatch(memoryStore.getMemoryContext(2, [78], [], db), /音乐节/);
-    memoryStore.noteNickName(1, 79, '小茶', db);
-    memoryStore.addMemory({ ownerId: 79, kind: 'alias', text: '茶茶' }, db);
-    memoryStore.addMemory({ ownerId: 79, kind: 'relation', text: '同班同学' }, db);
-    memoryStore.applyOps(79, 1, ['喜欢布丁', '擅长钢琴', '养了一只猫', '在练习游泳'].map(text => ({
-      op: 'ADD' as const, kind: 'trait' as const, text,
-    })), db);
-    const all = memoryStore.getMemoryContext(1,[79],[],db);
-    const primary = memoryStore.getMemoryContext(1,[79,79],[79],db,new Set([79]));
-    const secondary = memoryStore.getMemoryContext(1,[79],[],db,new Set());
-    assert.ok(all.length>primary.length && primary.length>secondary.length);
-    assert.equal(primary.split('\n').length,1);
-    assert.match(secondary,/茶茶.*同班同学/);
-    assert.doesNotMatch(memoryStore.getMemoryContext(2,[78],[],db,new Set([78])),/音乐节/);
-    assert.match(memoryStore.getMemoryContext(1,[78],[],db,new Set()),/小七/);
-    const keep = memoryStore.listUserMemories(79,db).filter(m=>m.kind==='trait').at(-1)!;
-    db.prepare('UPDATE memory SET verified=1 WHERE id=?').run(keep.id);
-    assert.ok(memoryStore.getMemoryContext(1,[79],[],db,new Set()).includes(keep.text));
+  memoryStore.noteNickName(1, 79, '小茶', db);
+  memoryStore.addMemory({ ownerId: 79, kind: 'alias', text: '茶茶' }, db);
+  memoryStore.addMemory({ ownerId: 79, kind: 'relation', text: '同班同学' }, db);
+  memoryStore.applyOps(79, 1, ['喜欢布丁', '擅长钢琴', '养了一只猫', '在练习游泳'].map((text) => ({
+    op: 'ADD' as const, kind: 'trait' as const, text,
+  })), db);
+  const fullLine = memoryStore.getMemoryContext(1, [79, 79], [79], db);
+  const briefLine = memoryStore.getMemoryContext(1, [], [79], db);
+  assert.equal(fullLine.split('\n').length, 1);
+  assert.ok(fullLine.length > briefLine.length);
+  assert.match(briefLine, /茶茶.*同班同学/);
+  assert.doesNotMatch(memoryStore.getMemoryContext(2, [78], [], db), /音乐节/);
+  assert.match(memoryStore.getMemoryContext(1, [78], [], db), /小七/);
   const scopeOpts = { query: '松林音乐节', aboutUserIds: [78], queryVec: vec };
   assert.equal((await recallMemory(1, scopeOpts, db))[0].id, local);
   assert.deepEqual(await recallMemory(2, scopeOpts, db), []);
@@ -135,6 +134,58 @@ try {
   assert.match(memoryStore.getMemoryContext(2, [78], [], db), /音乐节/);
   botConfig.aiReply.memory = previous;
   console.log('✓ 自动记忆按群隔离覆盖注入、字面、语义、概览和写入，手工档案仍共享');
+
+  // 本人陈述候选过滤：覆盖常见前置词、副词和自指名词，排除感叹“我去”、转述、他人关系、过长段子和问句
+  for (const good of [
+    '其实我住在东京',
+    '平时我都是打r290的',
+    '我手机没下op',
+    '我家玻璃展示柜装好了',
+    '我去了七八家wego',
+    '我还没去京都',
+    '等我续下在留就搞个台签去台湾玩',
+  ]) {
+    assert.equal(isSelfMemoryCandidate(good), true, `应命中本人陈述: ${good}`);
+  }
+  for (const bad of [
+    '我去，手滑把自拍发群了',
+    '我也是听朋友说的',
+    '我高中同学现在在实习',
+    '我不知道有没有时间打',
+    '我要开播吗',
+    '我喜欢吃布丁吗？',
+    `我要感谢我的头皮${'哈哈'.repeat(80)}`,
+  ]) {
+    assert.equal(isSelfMemoryCandidate(bad), false, `应过滤非事实噪音: ${bad}`);
+  }
+
+  // 抽取缓冲区持久化：重启后恢复未满阈值的候选消息和追踪用户，攒满即触发抽取
+  const prevMemCfg = botConfig.aiReply.memory;
+  botConfig.aiReply.memory = { ...prevMemCfg, extractThreshold: 4, extractCooldownMin: 0 };
+  const extractedBatches: string[][] = [];
+  const postMock = mock.method(axios, 'post', async (_url: string, body: { messages: string[] }) => {
+    extractedBatches.push(body.messages);
+    return { data: { ops: [{ op: 'ADD', kind: 'trait', text: '住在东京', confidence: 0.9 }] } };
+  });
+  try {
+    const ext1 = new MemoryExtractor(() => db);
+    ext1.onMessage(1, 900, '小夏', '[小夏]提到我说：其实我住在东京', true, 1, Date.now());
+    ext1.onMessage(1, 900, '小夏', '[小夏]说：我手机没下op', false, 2, Date.now());
+    assert.equal(extractedBatches.length, 0);
+
+    // 新实例模拟进程重启，不重新 @ 也仍被追踪并保留前 2 条缓冲
+    const ext2 = new MemoryExtractor(() => db);
+    ext2.onMessage(1, 900, '小夏', '[小夏]说：平时我都是打r290的', false, 3, Date.now());
+    ext2.onMessage(1, 900, '小夏', '[小夏]说：我还没去京都', false, 4, Date.now());
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    assert.equal(extractedBatches.length, 1);
+    assert.equal(extractedBatches[0].length, 4);
+    assert.ok(memoryStore.listUserMemories(900, db).some((m) => m.text === '住在东京'));
+  } finally {
+    postMock.mock.restore();
+    botConfig.aiReply.memory = prevMemCfg;
+  }
+  console.log('✓ 候选过滤兼顾召回与去噪，抽取缓冲与追踪状态重启后不丢失');
 } finally {
   db.close();
   fs.rmSync(fixture, { force: true });

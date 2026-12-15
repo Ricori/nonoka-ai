@@ -5,31 +5,6 @@ export const CONTEXT_SIZE = 20;
 const FOLLOW_UP = /刚才|刚刚|之前说|接着|继续|然后呢|所以呢|所以我|上一个|那我|那你|那还|这个呢|那个呢|怎么办|为什么呢/;
 const EXCHANGE_TTL = 30 * 60 * 1000;
 
-const REFERENCE = /上次|之前|刚才|刚刚|还记得|前面|谁说|是谁|哪个|怎么称呼|接着|继续|然后呢|那个|这个|刚说|刚说过|为什么|上面|你说的|前几天/;
-
-/** 只裁掉旧前缀。追问、多人同时提问和图片对话保留完整窗口，不改变存储或记忆召回。 */
-export function compactGroupHistory(history: FormattedMessage[], targets: FormattedMessage[]) {
-  if (history.length <= 10 || targets.length > 1 || history.some((m) => m.imgUrl || m.refImgUrl)) return history;
-  const anchor = targets[0] ?? history.at(-1)!;
-  const index = history.indexOf(anchor);
-  const body = stripSpeakerPrefix(anchor.message).trim();
-  if (index < 0 || body.length <= 4 || FOLLOW_UP.test(body) || REFERENCE.test(body)
-    || anchor.message.includes('回复了')) return history;
-
-  // 近期发言、提问前的铺垫和提问后的所有改口按原序保留。
-  let start = Math.min(history.length - 10, Math.max(0, index - 4));
-  const lastAnswer = history.map((m) => m.role).lastIndexOf('assistant');
-  if (lastAnswer >= 0) {
-    let question = lastAnswer - 1;
-    while (question >= 0 && history[question].role === 'user' && !history[question].isMentionMe) question -= 1;
-    start = Math.min(start, Math.max(0, question >= 0 && history[question].role === 'user' ? question : lastAnswer - 1));
-  }
-  // 保住提问者在当前话题的上一句，避免群友刷屏把两句话隔开。
-  const prior = history.slice(0, index).map((m) => m.userId).lastIndexOf(anchor.userId);
-  if (prior >= 0) start = Math.min(start, prior);
-  return history.slice(start);
-}
-
 /** 只看最新发言本身，不匹配引用、转述、疑问或后面仍有内容的句子。 */
 export function explicitlyClosed(last?: FormattedMessage): boolean {
   if (last?.role !== 'user' || last.isMentionMe) return false;

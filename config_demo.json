@@ -13,23 +13,15 @@
       "blackList": [],
       "initiativeList": [],
       "voiceList": [],
-      "behavior": {
-        "compactContext": true,
-        "markTargets": true,
-        "dynamicDebounce": true,
-        "mergePrivate": true,
-        "recentExchanges": false,
-        "allowInitiativeSkip": true
-      },
       "memory": {
         "groupScopedAutoMemory": false,
         "toolRounds": {
-          "mention": 1,
-          "initiative": 0
+          "mention": 2,
+          "initiative": 1
         },
         "blackUserIds": [],
-        "extractThreshold": 10,
-        "extractCooldownMin": 240
+        "extractThreshold": 6,
+        "extractCooldownMin": 120
       },
       "imageGen": {
         "enable": false,
@@ -41,8 +33,7 @@
       "search": {
         "enable": true,
         "whiteGroupIds": [],
-        "dailyLimit": 20,
-        "count": 5
+        "dailyLimit": 20
       }
     }
   }

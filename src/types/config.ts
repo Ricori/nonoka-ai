@@ -23,15 +23,6 @@ export interface BotConfig {
     initiativeList: number[];
     /** 开启语音回复（TTS）的群名单 */
     voiceList?: number[];
-    /** 未开启的实验保持原有消息编排，队列与发送确认始终生效。 */
-    behavior?: {
-      compactContext?: boolean;
-      markTargets?: boolean;
-      dynamicDebounce?: boolean;
-      mergePrivate?: boolean;
-      recentExchanges?: boolean;
-      allowInitiativeSkip?: boolean;
-    };
     /** 记忆系统。整块可省略，省略时按代码里的默认值走 */
     memory?: {
       /** 自动记忆按来源群分开抽取和使用。默认 false，已确认或置顶的档案继续共享 */
@@ -43,9 +34,9 @@ export interface BotConfig {
       };
       /** 黑名单 QQ，名单内的人不再抽取、更新记忆 */
       blackUserIds?: number[];
-      /** 攒够多少条「有信息量」的消息触发一次抽取，默认 10 */
+      /** 攒够多少条「有信息量」的消息触发一次抽取，默认 6 */
       extractThreshold?: number;
-      /** 同一个人两次抽取之间的最小间隔分钟数，默认 240 */
+      /** 同一个人两次抽取之间的最小间隔分钟数，默认 120 */
       extractCooldownMin?: number;
     };
     /** 画图工具。整块可省略，省略时按代码里的默认值走（默认开启） */

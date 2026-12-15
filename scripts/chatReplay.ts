@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { compactGroupHistory, CONTEXT_SIZE, replyHistory } from '@/chat/context';
+import { CONTEXT_SIZE, replyHistory } from '@/chat/context';
 import type { FormattedMessage } from '@/types/message';
 import { CHAT_BACKUP_DIR } from '@/memory/backup';
 
@@ -26,11 +26,7 @@ const stats = {
   outsideLastFive: 0,
   targetRetained: 0,
   chronological: 0,
-  compactTargetRetained: 0,
-  compactChronological: 0,
-  shorterWindows: 0,
   originalMessages: 0,
-  compactMessages: 0,
   initiative: 0,
   eligible: 0,
   followed: 0,
@@ -73,14 +69,7 @@ for (const file of files.filter((f) => f.slice(-12, -4) >= start)) {
         if (!history.slice(-5).includes(last)) stats.outsideLastFive++;
         const batch = targets.slice(-CONTEXT_SIZE);
         const replay = replyHistory(history, batch);
-        const compact = compactGroupHistory(replay, batch);
         stats.originalMessages += replay.length;
-        stats.compactMessages += compact.length;
-        if (compact.length < replay.length) stats.shorterWindows++;
-        if (batch.every((t) => compact.includes(t) && compact.indexOf(t) === compact.lastIndexOf(t))) {
-          stats.compactTargetRetained++;
-        }
-        if (compact.every((t, j) => !j || position.get(compact[j - 1])! < position.get(t)!)) stats.compactChronological++;
         if (batch.every((t) => replay.includes(t) && replay.indexOf(t) === replay.lastIndexOf(t))) {
           stats.targetRetained++;
         }

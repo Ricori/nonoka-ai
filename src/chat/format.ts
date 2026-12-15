@@ -143,14 +143,12 @@ export function formatAssistantMessage(
   };
 }
 
-export function formatInitiativePromptMessage(allowSkip = false): FormattedMessage {
+export function formatInitiativePromptMessage(): FormattedMessage {
   return {
     role: 'user',
     userId: 0,
     isMentionMe: false,
-    message: allowSkip
-      ? '（System：群友并没有@你，通常请顺着当下话题简短插一句，不熟也可以好奇追问。只有明显不宜打扰，如正在倾诉隐私或明确要求安静时，才只输出 [SKIP]）'
-      : '（System：群友并没有@你，请根据上面的对话自然地随机插一句嘴，刷一下存在感）',
+    message: '（System：群友并没有@你，通常请顺着当下话题简短插一句，不熟也可以好奇追问。只有明显不宜打扰，如正在倾诉隐私或明确要求安静时，才只输出 [SKIP]）',
   };
 }
 
@@ -168,14 +166,12 @@ export function formatDrawNoticeMessage(notice: string): FormattedMessage {
   };
 }
 
-export function formatUserMemoryPromptMessage(userMemoryContext: string, marked = false, compact = false): FormattedMessage | null {
+export function formatUserMemoryPromptMessage(userMemoryContext: string, marked = false): FormattedMessage | null {
   if (userMemoryContext === '') return null;
   return {
     role: 'user',
     userId: 0,
     isMentionMe: false,
-    message: compact
-      ? `（System：【群友档案】自然运用，勿提档案或逐条复述。\n${userMemoryContext}${marked ? '' : '\n回复上面最后一位群友'}）`
-      : `（System：【群友档案】以下是你对这几位群友的印象，回复时自然运用即可，不要提及档案、资料、情报的存在，也不要逐条复述：\n${userMemoryContext}${marked ? '' : '\n请继续回复上面对话中最后一条群友的消息'}）`,
+    message: `（System：【群友档案】自然运用，勿提档案或逐条复述。\n${userMemoryContext}${marked ? '' : '\n回复上面最后一位群友'}）`,
   };
 }

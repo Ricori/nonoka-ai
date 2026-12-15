@@ -10,8 +10,8 @@ const root = process.cwd();
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nonoka-panel-'));
 const demo = JSON.parse(fs.readFileSync(path.join(root, 'config_demo.json'), 'utf8'));
 demo.botConfig.nonokaService.apiKey = 'secret-sentinel';
-assert.equal('blockContext' in demo.botConfig.aiReply.behavior, false);
-demo.botConfig.aiReply.behavior = { compactContext: true, markTargets: true };
+assert.equal('behavior' in demo.botConfig.aiReply, false);
+assert.equal('count' in demo.botConfig.aiReply.search, false);
 const file = path.join(temp, 'config.json');
 fs.writeFileSync(file, JSON.stringify(demo));
 process.chdir(temp);
@@ -33,14 +33,7 @@ try {
 
   const initial = await request();
   assert.equal(initial.botConfig.aiReply.enable, true);
-  assert.deepEqual(initial.botConfig.aiReply.behavior, {
-    compactContext: true,
-    markTargets: true,
-    dynamicDebounce: false,
-    mergePrivate: false,
-    recentExchanges: false,
-    allowInitiativeSkip: false,
-  });
+  assert.equal('behavior' in initial.botConfig.aiReply, false);
   assert.deepEqual(initial.botConfig.aiReply.imageGen, {
     enable: false, whiteGroupIds: [], dailyLimit: 15, cooldownSec: 120, size: '1024x1024',
   });
@@ -49,10 +42,10 @@ try {
   });
   assert.deepEqual(initial.botConfig.aiReply.memory, {
     groupScopedAutoMemory: false,
-    toolRounds: { mention: 1, initiative: 0 },
+    toolRounds: { mention: 2, initiative: 1 },
     blackUserIds: [],
-    extractThreshold: 10,
-    extractCooldownMin: 240,
+    extractThreshold: 6,
+    extractCooldownMin: 120,
   });
 
   // 省略子配置块时保留原值
@@ -60,7 +53,6 @@ try {
   assert.equal(updated.ok, true);
   assert.equal(updated.botConfig.aiReply.enable, false);
   assert.deepEqual(updated.botConfig.aiReply.blackList, [123]);
-  assert.equal(updated.botConfig.aiReply.behavior.compactContext, true);
   assert.equal(updated.botConfig.aiReply.imageGen.dailyLimit, 15);
 
   // 全量更新所有可配置项
@@ -69,14 +61,6 @@ try {
     blackList: [123],
     initiativeList: [456],
     voiceList: [789],
-    behavior: {
-      compactContext: false,
-      markTargets: true,
-      dynamicDebounce: true,
-      mergePrivate: true,
-      recentExchanges: true,
-      allowInitiativeSkip: true,
-    },
     memory: {
       groupScopedAutoMemory: true,
       toolRounds: { mention: 2, initiative: 1 },
@@ -112,22 +96,13 @@ try {
     ...base,
     memory: { groupScopedAutoMemory: false, toolRounds: { mention: 11, initiative: 0 }, extractThreshold: 10, extractCooldownMin: 60 },
   }, true, 400);
-  await request({ ...base, behavior: { compactContext: 'yes' } }, true, 400);
 
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual(saved.botConfig.aiReply.imageGen, {
     enable: true, whiteGroupIds: [111], dailyLimit: 20, cooldownSec: 30, size: '1024x1536',
   });
   assert.deepEqual(saved.botConfig.aiReply.search, {
-    enable: false, whiteGroupIds: [222], dailyLimit: 35, count: 5,
-  });
-  assert.deepEqual(saved.botConfig.aiReply.behavior, {
-    compactContext: false,
-    markTargets: true,
-    dynamicDebounce: true,
-    mergePrivate: true,
-    recentExchanges: true,
-    allowInitiativeSkip: true,
+    enable: false, whiteGroupIds: [222], dailyLimit: 35,
   });
   assert.equal(saved.botConfig.nonokaService.apiKey, 'secret-sentinel');
   console.log('✓ 面板配置全项读写正常、省略子块保留原值、敏感字段脱敏、非法参数被拒绝');

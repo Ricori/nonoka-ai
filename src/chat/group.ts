@@ -35,7 +35,7 @@ class GroupChatHandler {
 
   private replies = new SessionQueue<GroupTurn>(
     (id, turns) => measureTurn(turns.some((t) => t.target) ? 'mention' : 'initiative', () => this.processReply(id, turns)),
-    () => (botConfig.aiReply.behavior?.dynamicDebounce ? 3500 : Infinity),
+    3500,
   );
 
   // 引用查询并行发起，同群按接收顺序入库，避免后来的普通消息抢先入队。
@@ -80,8 +80,7 @@ class GroupChatHandler {
     const initiative = botConfig.aiReply.initiativeList.includes(groupId);
     if (formattedMessage.isMentionMe) {
       this.trigger.noteMention(groupId);
-      let delay = 3500;
-      if (botConfig.aiReply.behavior?.dynamicDebounce) delay = /[?？!！。]$/.test(message.trim()) ? 850 : 1500;
+      const delay = /[?？!！。]$/.test(message.trim()) ? 850 : 1500;
       this.replies.enqueue(groupId, { target: formattedMessage, chance: null, started: Date.now() }, delay);
     } else if (initiative && !this.replies.busy(groupId) && !isDrawing(groupId)) {
       const hit = this.trigger.rollInitiative(groupId, messageStorage.getGroupChatConversations(groupId));
@@ -135,7 +134,7 @@ class GroupChatHandler {
     if (sent) {
       messageStorage.addGroupChatConversations(groupId, { ...message, message: sent });
       if (initiative) this.trigger.recordHit(groupId);
-      else if (botConfig.aiReply.behavior?.recentExchanges) messageStorage.exchanges.remember(groupId, targets, sent);
+      else messageStorage.exchanges.remember(groupId, targets, sent);
     }
     const content = (sent || reply.message).replace(/\r?\n/g, '\\n');
     printLog(`[GroupChat] ${timing} send_ms=${Date.now() - generated} sent=${!!sent} reply=${content}`);

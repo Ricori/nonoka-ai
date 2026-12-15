@@ -2,15 +2,6 @@ import {
   apiFetch, apiPost, confirmDialog, createTagInput, el, renderOfflineBanner, toast,
 } from '../api.js';
 
-const BEHAVIOR_OPTIONS = [
-  ['compactContext', '精简上下文与工具描述', '压缩会话历史与工具说明，降低 token 消耗'],
-  ['markTargets', '标记本轮提问对象', '标出当前需回应的消息，减少多人发言串题'],
-  ['dynamicDebounce', '动态防抖窗口', '句末标点 850ms、普通 1500ms、主动插话 3500ms'],
-  ['mergePrivate', '合并私聊连发消息', '450ms 内同一用户的短消息合并为一次回复'],
-  ['recentExchanges', '追问召回近期问答', '同群同人追问时补回已出窗口的近期对话'],
-  ['allowInitiativeSkip', '允许主动插话沉默', '明显不宜打扰时输出 [SKIP] 跳过发言'],
-];
-
 function readInt(input, label, min, max) {
   const n = Number(input.value.trim());
   if (!Number.isInteger(n) || n < min || (max !== undefined && n > max)) {
@@ -47,11 +38,6 @@ export function mountAiConfig(root, ctx) {
     const extractCooldownMin = readInt(fields.extractCooldownMin, '记忆抽取冷却分钟数', 0);
     if (extractCooldownMin === null) return;
 
-    const behavior = {};
-    for (const [key] of BEHAVIOR_OPTIONS) {
-      behavior[key] = fields.behavior[key].checked;
-    }
-
     try {
       const payload = {
         botConfig: {
@@ -60,7 +46,6 @@ export function mountAiConfig(root, ctx) {
             blackList: fields.blackTags.getValues(),
             initiativeList: fields.initTags.getValues(),
             voiceList: fields.voiceTags.getValues(),
-            behavior,
             memory: {
               groupScopedAutoMemory: fields.groupScopedAutoMemory.checked,
               toolRounds: {
@@ -110,7 +95,7 @@ export function mountAiConfig(root, ctx) {
     }
   }
 
-  ctx.setHeader('回复配置', 'Nonoka AI 开关、工具额度与对话策略（热生效）', [
+  ctx.setHeader('回复配置', 'Nonoka AI 开关、工具额度与记忆策略（热生效）', [
     el('button', { class: 'btn danger', onClick: cleanChat }, '清理会话缓存'),
     el('button', { class: 'btn', onClick: () => load() }, '刷新'),
     el('button', { class: 'btn primary', onClick: save }, '保存并生效'),
@@ -121,7 +106,6 @@ export function mountAiConfig(root, ctx) {
     const ig = ar.imageGen || {};
     const sr = ar.search || {};
     const mem = ar.memory || {};
-    const bh = ar.behavior || {};
 
     fields.enable.checked = !!ar.enable;
     fields.blackTags.setValues(ar.blackList || []);
@@ -139,15 +123,11 @@ export function mountAiConfig(root, ctx) {
     fields.searchWhiteTags.setValues(sr.whiteGroupIds || []);
 
     fields.groupScopedAutoMemory.checked = !!mem.groupScopedAutoMemory;
-    fields.mentionRounds.value = String(mem.toolRounds?.mention ?? 1);
-    fields.initRounds.value = String(mem.toolRounds?.initiative ?? 0);
-    fields.extractThreshold.value = String(mem.extractThreshold ?? 10);
-    fields.extractCooldownMin.value = String(mem.extractCooldownMin ?? 240);
+    fields.mentionRounds.value = String(mem.toolRounds?.mention ?? 2);
+    fields.initRounds.value = String(mem.toolRounds?.initiative ?? 1);
+    fields.extractThreshold.value = String(mem.extractThreshold ?? 6);
+    fields.extractCooldownMin.value = String(mem.extractCooldownMin ?? 120);
     fields.memBlackUsers.setValues(mem.blackUserIds || []);
-
-    for (const [key] of BEHAVIOR_OPTIONS) {
-      fields.behavior[key].checked = !!bh[key];
-    }
   }
 
   function renderForm(cfg) {
@@ -161,11 +141,6 @@ export function mountAiConfig(root, ctx) {
       class: 'input mono',
       placeholder: String(placeholder),
     });
-
-    const behaviorInputs = {};
-    for (const [key] of BEHAVIOR_OPTIONS) {
-      behaviorInputs[key] = el('input', { type: 'checkbox' });
-    }
 
     fields = {
       enable: el('input', { type: 'checkbox' }),
@@ -181,12 +156,11 @@ export function mountAiConfig(root, ctx) {
       searchDailyLimit: numInput(1, 20),
       searchWhiteTags: createTagInput({ placeholder: '输入群号回车添加；留空则全群可用…', numericOnly: true }),
       groupScopedAutoMemory: el('input', { type: 'checkbox' }),
-      mentionRounds: numInput(0, 1, 10),
-      initRounds: numInput(0, 0, 10),
-      extractThreshold: numInput(1, 10),
-      extractCooldownMin: numInput(0, 240),
+      mentionRounds: numInput(0, 2, 10),
+      initRounds: numInput(0, 1, 10),
+      extractThreshold: numInput(1, 6),
+      extractCooldownMin: numInput(0, 120),
       memBlackUsers: createTagInput({ placeholder: '输入 QQ 号回车添加…', numericOnly: true }),
-      behavior: behaviorInputs,
     };
 
     const quickRow = (targetTags) => {
@@ -310,7 +284,7 @@ export function mountAiConfig(root, ctx) {
         el('span', { class: 'sp' }),
         el('label', { class: 'switch' }, fields.searchEnable, el('span', { class: 'slider' })),
       ),
-      el('p', { class: 'card-desc' }, '控制回复时是否允许联网检索外部事实（主动插话固定关闭搜索）。'),
+      el('p', { class: 'card-desc' }, '控制回复时是否允许联网检索外部事实（主动插话在工具轮次 > 0 时同步启用）。'),
       el(
         'div',
         { class: 'form-row' },
@@ -373,38 +347,10 @@ export function mountAiConfig(root, ctx) {
       ),
     );
 
-    const behaviorCard = el(
-      'div',
-      { class: 'card' },
-      el(
-        'div',
-        { class: 'card-head' },
-        el('span', { class: 'section-num' }, '05'),
-        el('h2', {}, '对话行为策略（Behavior）'),
-      ),
-      el('p', { class: 'card-desc' }, '控制上下文编排、防抖合并与主动插话沉默策略，保存后即时生效。'),
-      el(
-        'div',
-        { class: 'grid-2' },
-        ...BEHAVIOR_OPTIONS.map(([key, title, desc]) => el(
-          'div',
-          { class: 'toggle-item' },
-          el(
-            'div',
-            {},
-            el('div', { class: 'toggle-item-title' }, title),
-            el('div', { class: 'toggle-item-desc' }, desc),
-          ),
-          el('label', { class: 'switch' }, fields.behavior[key], el('span', { class: 'slider' })),
-        )),
-      ),
-    );
-
     root.appendChild(basicCard);
     root.appendChild(imageGenCard);
     root.appendChild(searchCard);
     root.appendChild(memoryCard);
-    root.appendChild(behaviorCard);
     fill(cfg);
   }
 

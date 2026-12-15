@@ -6,7 +6,7 @@ import { handleGroupMessage } from '@/chat/group';
 import { handlePrivateMessage } from '@/chat/private';
 import { sendSegmentedReply } from '@/chat/replySender';
 import { smartBubbles, smartPacing } from '@/chat/smartBubbles';
-import { compactGroupHistory, explicitlyClosed, RecentExchanges } from '@/chat/context';
+import { explicitlyClosed, RecentExchanges } from '@/chat/context';
 import { measureTurn, noteDelivery, noteResponse } from '@/utils/replyMetrics';
 import { summarize } from '../scripts/chatStats';
 import { compactTool } from '@/chat/compactTools';
@@ -30,29 +30,6 @@ import { formatAssistantMessage } from '@/chat/format';
 
 const pacing = { initiative: false, allowSticker: true };
 {
-  const messages: FormattedMessage[] = Array.from({ length: 20 }, (_, i) => ({
-    role: 'user', userId: i + 1, isMentionMe: false, message: `[甲]说：今天想去买布丁${i}`,
-  }));
-  const last = messages.at(-1)!;
-  last.isMentionMe = true;
-  const original = structuredClone(messages);
-  assert.deepEqual(compactGroupHistory(messages, [last]), messages.slice(-10));
-  assert.deepEqual(compactGroupHistory(messages, []), messages.slice(-10));
-  assert.deepEqual(messages, original);
-  assert.deepEqual(compactGroupHistory(messages, [messages[2],last]), messages);
-  assert.deepEqual(compactGroupHistory(messages, [messages[7]]), messages.slice(3));
-  for (const message of ['[甲]提到我说：继续讲刚才的吧', '[甲]回复了我的消息(早)，说：该睡午觉啦', '[甲]说：诶']) {
-    const follow = { ...last, message };
-    const context = [...messages.slice(0,-1), follow];
-    assert.deepEqual(compactGroupHistory(context,[follow]), context);
-  }
-  const image = [{ ...messages[0], refImgUrl: 'example' }, ...messages.slice(1)];
-  assert.deepEqual(compactGroupHistory(image, [last]), image);
-  messages[2].userId = last.userId;
-  assert.deepEqual(compactGroupHistory(messages, [last]), messages.slice(2));
-  messages[1].isMentionMe = true;
-  messages[6] = formatAssistantMessage('上一轮的答复');
-  assert.deepEqual(compactGroupHistory(messages,[last]), messages.slice(1));
   const full = [...MEMORY_TOOLS, ...getImageTools(true)];
   const before = structuredClone(full);
   const compact = full.map(compactTool);
@@ -64,7 +41,7 @@ const pacing = { initiative: false, allowSticker: true };
   assert.match(compact.find(t=>t.name==='draw_image')!.description,/勿声称完成/);
   const other = { ...full[0], name: 'unrecognized' };
   assert.equal(compactTool(other),other);
-  console.log('✓ 动态窗口保护提问、改口、引用、发图和先前问答，精简工具不改变参数约束');
+  console.log('✓ 精简工具不改变参数约束且缩短描述');
 }
 {
   const logged: string[] = [];
@@ -237,11 +214,30 @@ try {
   const history: FormattedMessage[] = [];
   mock.method(storage, 'getGroupChatConversations', () => history.slice(-20));
   mock.method(storage, 'addGroupChatConversations', (_id: number, msg: FormattedMessage) => history.push(msg));
-  const calls: { sessionKey?: string, messages: string[], images: string[], canSkip?: boolean, reply: (text: string, replyProfile?: string) => void }[] = [];
-  mock.method(axios, 'post', (_url: string, body: { sessionKey?: string, messages: FormattedMessage[], allowInitiativeSkip?: boolean }) => new Promise((resolve) => {
+  const calls: {
+    sessionKey?: string,
+    messages: string[],
+    images: string[],
+    canSkip?: boolean,
+    enableSearch?: boolean,
+    allowTools?: boolean,
+    tools?: { name: string, description: string }[],
+    reply: (text: string, replyProfile?: string) => void,
+  }[] = [];
+  mock.method(axios, 'post', (_url: string, body: {
+    sessionKey?: string,
+    messages: FormattedMessage[],
+    allowInitiativeSkip?: boolean,
+    enableSearch?: boolean,
+    allowTools?: boolean,
+    tools?: { name: string, description: string }[],
+  }) => new Promise((resolve) => {
     calls.push({
       sessionKey: body.sessionKey,
       canSkip: body.allowInitiativeSkip,
+      enableSearch: body.enableSearch,
+      allowTools: body.allowTools,
+      tools: body.tools,
       messages: body.messages.map((item) => item.message),
       images: body.messages.flatMap((item) => (item.imgUrl ? [item.imgUrl] : [])),
       reply: (text, replyProfile) => resolve({ data: { text, replyProfile } }),
@@ -252,9 +248,6 @@ try {
     sent.push(msg);
     return msg === 'fail' ? undefined : 1;
   });
-  botConfig.aiReply.behavior = {
-    markTargets: true, mergePrivate: true, dynamicDebounce: true, allowInitiativeSkip: true,
-  };
   await handleGroupMessage(groupEvent(1));
   for (let i = 2; i < 25; i++) await handleGroupMessage(groupEvent(i, 2, false));
   await tick(850);
@@ -309,6 +302,44 @@ try {
   calls.at(-1)!.reply('ok');
   assert.equal((await pending)?.message, 'ok');
   console.log('✓ 主动插话可沉默，引用图片跟随触发者传入识图');
+
+  // 主动插话给 1 轮时：开放记忆工具 + 联网搜索，不给画图工具；给 0 轮时关闭工具与搜索；工具描述始终精简
+  const prevMem = botConfig.aiReply.memory;
+  const prevImg = botConfig.aiReply.imageGen;
+  const prevSearch = botConfig.aiReply.search;
+  botConfig.aiReply.imageGen = { enable: true, whiteGroupIds: [], dailyLimit: 15, cooldownSec: 30, size: '1024x1024' };
+  botConfig.aiReply.search = { enable: true, whiteGroupIds: [], dailyLimit: 20 };
+  botConfig.aiReply.memory = { ...prevMem, toolRounds: { mention: 2, initiative: 1 } };
+  const initWithTools = generateGroupReply(-100, []);
+  const initCall = calls.at(-1)!;
+  assert.equal(initCall.allowTools, true);
+  assert.equal(initCall.enableSearch, true);
+  assert.deepEqual(initCall.tools?.map((t) => t.name), ['recall_memory', 'recall_chat']);
+  assert.equal(initCall.tools?.[0].description, compactTool(MEMORY_TOOLS[0]).description);
+  initCall.reply('顺口接一句');
+  await initWithTools;
+
+  const mentionCompactTools = generateGroupReply(-100, [quoted]);
+  const mentionCall = calls.at(-1)!;
+  assert.equal(mentionCall.allowTools, true);
+  assert.equal(mentionCall.enableSearch, true);
+  assert.ok(mentionCall.tools?.some((t) => t.name === 'draw_image'));
+  assert.equal(mentionCall.tools?.[0].description, compactTool(MEMORY_TOOLS[0]).description);
+  mentionCall.reply('收到');
+  await mentionCompactTools;
+
+  botConfig.aiReply.memory = { ...prevMem, toolRounds: { mention: 2, initiative: 0 } };
+  const initNoTools = generateGroupReply(-100, []);
+  const initOffCall = calls.at(-1)!;
+  assert.equal(initOffCall.allowTools, false);
+  assert.equal(initOffCall.enableSearch, undefined);
+  assert.equal(initOffCall.tools, undefined);
+  initOffCall.reply('嗯');
+  await initNoTools;
+  botConfig.aiReply.memory = prevMem;
+  botConfig.aiReply.imageGen = prevImg;
+  botConfig.aiReply.search = prevSearch;
+  console.log('✓ 主动插话按轮次开放记忆与搜索并屏蔽画图，工具描述默认精简');
   const closed = { role: 'user' as const, userId: 3, isMentionMe: false, message: '[丙]说：不过我也不想说了' };
   history.push(closed);
   const beforeSkip = calls.length;
@@ -328,36 +359,7 @@ try {
   assert.doesNotMatch(calls.at(-1)!.messages.join(''), /\[SKIP\]/);
   calls.at(-1)!.reply('知道啦');
   await revised;
-  botConfig.aiReply.behavior = undefined;
-  const count = calls.length;
-  await handleGroupMessage(groupEvent(40));
-  await tick(1000);
-  await handleGroupMessage(groupEvent(41));
-  await tick(3499);
-  assert.equal(calls.length, count);
-  await tick(1);
-  assert.doesNotMatch(calls.at(-1)!.messages.join(''), /【本轮提问】/);
-  assert.match(calls.at(-1)!.messages.at(-1)!, /最后一条群友/);
-  calls.at(-1)!.reply('ok');
-  await tick();
-  const baseline = generateGroupReply(-100, []);
-  assert.equal(calls.at(-1)!.canSkip, false);
-  assert.doesNotMatch(calls.at(-1)!.messages.at(-1)!, /SKIP/);
-  calls.at(-1)!.reply('ok');
-  await baseline;
-  const privateStart = calls.length;
-  handlePrivateMessage(privateEvent(42));
-  handlePrivateMessage(privateEvent(43));
-  await tick();
-  assert.equal(calls.length, privateStart + 1);
-  assert.equal(calls.at(-1)!.sessionKey, 'private:3');
-  assert.match(calls.at(-1)!.messages.at(-1)!, /Q42/);
-  calls.at(-1)!.reply('A42');
-  await tick();
-  assert.deepEqual(calls.at(-1)!.messages.slice(-2), ['A42', '[U3]说：Q43?']);
-  calls.at(-1)!.reply('A43');
-  await tick();
-  console.log('✓ 保留改口顺序，关闭实验后恢复原始提示与群聊防抖时长');
+  console.log('✓ 保留改口顺序，点名对话不混入主动沉默提示');
 
   const requestStart = calls.length;
   const sentStart = sent.length;
@@ -369,13 +371,13 @@ try {
   assert.deepEqual(sent.slice(sentStart), splitText);
   assert.equal(history.at(-1)?.message, splitText.join('||'));
   handlePrivateMessage(privateEvent(45));
-  await tick();
+  await tick(450);
   calls.at(-1)!.reply(longText, 'smart');
   await tick();
   await tick(4000);
   assert.deepEqual(sent.slice(-2), splitText);
   handlePrivateMessage(privateEvent(46));
-  await tick();
+  await tick(450);
   calls.at(-1)!.reply(longText);
   await tick();
   assert.equal(sent.at(-1), longText);
@@ -387,7 +389,7 @@ try {
   await tick();
   await tick(4000);
   handlePrivateMessage({ ...privateEvent(48), message: '这题怎么算' });
-  await tick();
+  await tick(450);
   calls.at(-1)!.reply(explanation + ' || [表情: 得意]', 'smart');
   await tick();
   await tick(4000);

@@ -125,7 +125,7 @@ export async function getLLMReplyWithTools(
 ): Promise<ChatReply | null> {
   const messages = toDTO(formattedMessage);
   const rounds: ToolRound[] = [];
-  const allowInitiativeSkip = initiative && botConfig.aiReply.behavior?.allowInitiativeSkip === true;
+  const allowInitiativeSkip = initiative;
   const deadline = Date.now() + GENERATION_BUDGET;
 
   for (let round = 0; round <= maxRounds; round++) {
