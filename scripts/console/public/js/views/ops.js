@@ -229,7 +229,7 @@ export function mountOps(root, ctx) {
   }
 
   function connectOpsOutput() {
-    es = new EventSource('/stream?bot=all');
+    es = new EventSource('/stream?bot=all&tail=0');
     es.onmessage = (ev) => {
       const line = ev.data.replace(/\\n/g, '\n');
       if (!/\[update\]/.test(line)) return;

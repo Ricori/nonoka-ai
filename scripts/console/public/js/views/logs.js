@@ -1,15 +1,12 @@
 import { apiFetch, el, toast } from '../api.js';
 
-const MSG_TAGS = new Set([
-  'Recv', 'Send', 'Audit', 'GroupFlow', 'PrivateFlow', 'Notice',
-  'Command', 'Ask', 'HPic', 'ImageSearch', 'SearchImg', 'WhatAnime',
-  'LocalPic', 'Repeater', 'Welcome', 'Translate', 'TTS', 'Inspect',
-]);
-const PUSH_TAGS = new Set([
-  'Push', 'Audit', 'Scheduler', 'Material',
-  'BiliTask', 'TwitterTask', 'YtLiveTask',
-  'Bilibili', 'Twitter', 'YouTube',
-]);
+const PAGE_SIZE = 200;
+const BASE_MAX_LINES = 2000;
+const FILTER_DEBOUNCE_MS = 150;
+
+function isGroupMessageEntry(entry) {
+  return Boolean(entry && entry.tag === 'Recv' && typeof entry.text === 'string' && entry.text.startsWith('群消息'));
+}
 
 function appendHighlighted(parent, text, keyword) {
   if (!keyword) {
@@ -36,23 +33,37 @@ export function mountLogs(root, ctx, query) {
 
   let currentBot = query.get('bot') || 'nonoka-ai';
   if (!['nonoka-ai', 'nonoka-assistant-bot', 'all'].includes(currentBot)) currentBot = 'nonoka-ai';
-  let asstMode = 'file'; // 'file' | 'structured'
+  let asstMode = currentBot === 'nonoka-assistant-bot' ? 'structured' : 'file'; // 'structured' | 'file'
   let autoScroll = true;
   let filterText = '';
+  let filterLower = '';
   let errorsOnly = false;
   let archiveVal = '';
   let structLevel = 'all';
-  let structScope = 'all';
+  let showGroupMessages = false;
   let es = null;
 
   let rawLines = [];
   let structEntries = [];
-  const MAX_LINES = 3000;
+  let structIds = new Set();
+  let nextCursor = null;
+  let hasMore = false;
+  let loadingOlder = false;
+  let maxBufferLines = BASE_MAX_LINES;
+  let streamToken = 0;
+
+  // 实时消息批处理队列，合并到单次 rAF 插入 DOM 避免高频 reflow
+  let pendingRaw = [];
+  let pendingStruct = [];
+  let flushRaf = 0;
+  let filterTimer = null;
 
   const statusPill = el('span', { class: 'pill warn' }, '● 连接中…');
-  ctx.setHeader('统一日志', '实时 tail、历史归档回看与 Assistant 结构化日志流', [statusPill]);
+  ctx.setHeader('统一日志', '从最新日志开始按页读取，支持历史归档回看与 Assistant 结构化流', [statusPill]);
 
-  const term = el('div', { class: 'terminal' });
+  const topBar = el('div', { class: 'log-load-more' });
+  const linesBox = el('div', { class: 'log-lines' });
+  const term = el('div', { class: 'terminal' }, topBar, linesBox);
   const archiveSelect = el('select', { class: 'select', style: { maxWidth: '280px' } }, el('option', { value: '' }, '实时日志流'));
   const modeWrap = el('div', { class: 'seg-tabs' });
   const botTabs = el('div', { class: 'seg-tabs' });
@@ -60,15 +71,60 @@ export function mountLogs(root, ctx, query) {
   const autoBtn = el('button', { type: 'button', class: 'btn sm primary' }, '自动滚动: 开');
   const errOnlyBtn = el('button', { type: 'button', class: 'btn sm' }, '仅看错误');
 
+  function isStructMode() {
+    return currentBot === 'nonoka-assistant-bot' && asstMode === 'structured';
+  }
+
+  function setAutoScroll(next) {
+    autoScroll = Boolean(next);
+    autoBtn.textContent = `自动滚动: ${autoScroll ? '开' : '关'}`;
+    autoBtn.className = `btn sm ${autoScroll ? 'primary' : ''}`;
+  }
+
   function scrollBottom() {
     if (autoScroll) term.scrollTop = term.scrollHeight;
   }
 
+  function cancelPendingFlush() {
+    if (flushRaf) {
+      cancelAnimationFrame(flushRaf);
+      flushRaf = 0;
+    }
+    pendingRaw = [];
+    pendingStruct = [];
+  }
+
   function closeStream() {
+    cancelPendingFlush();
     if (es) {
       es.close();
       es = null;
     }
+  }
+
+  function renderTopBar() {
+    topBar.innerHTML = '';
+    const total = isStructMode() ? structEntries.length : rawLines.length;
+    const shown = linesBox.childElementCount;
+    const suffix = total > 0 && shown !== total ? `，当前筛选显示 ${shown} 条` : '';
+    if (loadingOlder) {
+      topBar.appendChild(el('span', { class: 'log-load-meta' }, '正在加载更早日志…'));
+      return;
+    }
+    if (hasMore) {
+      topBar.append(
+        el('button', {
+          type: 'button',
+          class: 'btn sm',
+          onClick: () => { void loadOlder(); },
+        }, `加载更早 ${PAGE_SIZE} 条`),
+        el('span', { class: 'log-load-meta' }, `已加载最新 ${total} 条${suffix}`),
+      );
+      return;
+    }
+    topBar.appendChild(
+      el('span', { class: 'log-load-meta' }, total > 0 ? `已到达最早日志（共 ${total} 条${suffix}）` : '暂无日志'),
+    );
   }
 
   function renderBotTabs() {
@@ -87,7 +143,7 @@ export function mountLogs(root, ctx, query) {
           currentBot = d.id;
           archiveVal = '';
           archiveSelect.value = '';
-          if (currentBot !== 'nonoka-assistant-bot') asstMode = 'file';
+          asstMode = currentBot === 'nonoka-assistant-bot' ? 'structured' : 'file';
           syncControls();
           reconnect();
         },
@@ -100,7 +156,11 @@ export function mountLogs(root, ctx, query) {
     const showMode = currentBot === 'nonoka-assistant-bot';
     modeWrap.hidden = !showMode;
     if (!showMode) return;
-    for (const m of [{ id: 'file', label: 'PM2 文件 / 归档' }, { id: 'structured', label: '进程结构化流' }]) {
+    const modes = [
+      { id: 'structured', label: '进程结构化流' },
+      { id: 'file', label: 'PM2 文件 / 归档' },
+    ];
+    for (const m of modes) {
       modeWrap.appendChild(el('button', {
         type: 'button',
         class: asstMode === m.id ? 'active' : '',
@@ -118,7 +178,7 @@ export function mountLogs(root, ctx, query) {
 
   function renderStructToolbar() {
     structToolbar.innerHTML = '';
-    const visible = currentBot === 'nonoka-assistant-bot' && asstMode === 'structured';
+    const visible = isStructMode();
     structToolbar.hidden = !visible;
     if (!visible) return;
 
@@ -135,27 +195,29 @@ export function mountLogs(root, ctx, query) {
       }, lvl === 'all' ? '全部级别' : lvl.toUpperCase()));
     }
 
-    const scopeSeg = el('div', { class: 'seg-tabs' });
-    for (const sc of [{ id: 'all', label: '全部模块' }, { id: 'msg', label: '仅消息互动' }, { id: 'push', label: '仅推送任务' }]) {
-      scopeSeg.appendChild(el('button', {
-        type: 'button',
-        class: structScope === sc.id ? 'active' : '',
-        onClick: () => {
-          structScope = sc.id;
-          renderStructToolbar();
-          rerender();
-        },
-      }, sc.label));
-    }
+    const groupToggleInput = el('input', {
+      type: 'checkbox',
+      checked: showGroupMessages,
+      onChange: (e) => {
+        showGroupMessages = Boolean(e.target.checked);
+        reconnect();
+      },
+    });
+    const groupToggle = el(
+      'label',
+      { class: 'log-toggle' },
+      el('span', { class: 'switch' }, groupToggleInput, el('span', { class: 'slider' })),
+      el('span', {}, '显示群消息'),
+    );
 
-    structToolbar.append(lvlSeg, scopeSeg);
+    structToolbar.append(lvlSeg, groupToggle);
   }
 
   function syncControls() {
     renderBotTabs();
     renderModeTabs();
     renderStructToolbar();
-    const isStruct = currentBot === 'nonoka-assistant-bot' && asstMode === 'structured';
+    const isStruct = isStructMode();
     archiveSelect.hidden = isStruct;
     errOnlyBtn.hidden = isStruct;
   }
@@ -181,7 +243,7 @@ export function mountLogs(root, ctx, query) {
       const isErr = (isLive ? /\[error\.log\]|❌|\berror\b|\bfail\b|exception/i : /\berror\b|\bfail\b|exception/i).test(text);
       if (!isErr) return false;
     }
-    if (filterText && !text.toLowerCase().includes(filterText.toLowerCase())) return false;
+    if (filterLower && !text.toLowerCase().includes(filterLower)) return false;
     return true;
   }
 
@@ -194,10 +256,9 @@ export function mountLogs(root, ctx, query) {
   }
 
   function matchesStruct(entry) {
+    if (!showGroupMessages && isGroupMessageEntry(entry)) return false;
     if (structLevel !== 'all' && entry.level !== structLevel) return false;
-    if (structScope === 'msg' && !MSG_TAGS.has(entry.tag)) return false;
-    if (structScope === 'push' && !PUSH_TAGS.has(entry.tag)) return false;
-    if (filterText && !`${entry.tag} ${entry.text}`.toLowerCase().includes(filterText.toLowerCase())) return false;
+    if (filterLower && !`${entry.tag || ''} ${entry.text || ''}`.toLowerCase().includes(filterLower)) return false;
     return true;
   }
 
@@ -214,10 +275,11 @@ export function mountLogs(root, ctx, query) {
     );
   }
 
-  function rerender() {
-    term.innerHTML = '';
+  function rerender(keepScroll = false) {
+    const prevTop = term.scrollTop;
+    linesBox.innerHTML = '';
     const frag = document.createDocumentFragment();
-    if (currentBot === 'nonoka-assistant-bot' && asstMode === 'structured') {
+    if (isStructMode()) {
       for (const e of structEntries) {
         if (matchesStruct(e)) frag.appendChild(makeStructLine(e));
       }
@@ -227,8 +289,156 @@ export function mountLogs(root, ctx, query) {
         if (matchesRaw(line, isLive)) frag.appendChild(makeRawLine(line, isLive));
       }
     }
-    term.appendChild(frag);
-    scrollBottom();
+    linesBox.appendChild(frag);
+    renderTopBar();
+    if (keepScroll) {
+      term.scrollTop = prevTop;
+    } else {
+      scrollBottom();
+    }
+  }
+
+  function flushLiveQueue() {
+    flushRaf = 0;
+    if (isStructMode()) {
+      if (pendingStruct.length === 0) return;
+      const batch = pendingStruct;
+      pendingStruct = [];
+      const frag = document.createDocumentFragment();
+      let appended = 0;
+      for (const entry of batch) {
+        if (entry?.id != null && structIds.has(entry.id)) continue;
+        if (entry?.id != null) structIds.add(entry.id);
+        structEntries.push(entry);
+        if (matchesStruct(entry)) {
+          frag.appendChild(makeStructLine(entry));
+          appended += 1;
+        }
+      }
+      while (structEntries.length > maxBufferLines) {
+        const removed = structEntries.shift();
+        if (removed?.id != null) structIds.delete(removed.id);
+      }
+      if (appended > 0) {
+        linesBox.appendChild(frag);
+        while (linesBox.childElementCount > maxBufferLines) linesBox.removeChild(linesBox.firstChild);
+        scrollBottom();
+      }
+      renderTopBar();
+      return;
+    }
+
+    if (pendingRaw.length === 0) return;
+    const batch = pendingRaw;
+    pendingRaw = [];
+    const frag = document.createDocumentFragment();
+    let appended = 0;
+    for (const line of batch) {
+      rawLines.push(line);
+      if (matchesRaw(line, true)) {
+        frag.appendChild(makeRawLine(line, true));
+        appended += 1;
+      }
+    }
+    while (rawLines.length > maxBufferLines) rawLines.shift();
+    if (appended > 0) {
+      linesBox.appendChild(frag);
+      while (linesBox.childElementCount > maxBufferLines) linesBox.removeChild(linesBox.firstChild);
+      scrollBottom();
+    }
+    renderTopBar();
+  }
+
+  function scheduleLiveFlush() {
+    if (!flushRaf) flushRaf = requestAnimationFrame(flushLiveQueue);
+  }
+
+  async function loadOlder() {
+    if (loadingOlder || !hasMore) return;
+    const token = streamToken;
+    loadingOlder = true;
+    renderTopBar();
+
+    try {
+      let addedNodes = null;
+      if (isStructMode()) {
+        const earliestId = structEntries[0]?.id;
+        if (earliestId == null) {
+          hasMore = false;
+          return;
+        }
+        const page = await apiFetch(
+          `/api/assistant/logs?paged=1&limit=${PAGE_SIZE}&group=${showGroupMessages ? '1' : '0'}&beforeId=${earliestId}`,
+        );
+        if (token !== streamToken) return;
+        const incoming = Array.isArray(page?.entries) ? page.entries : [];
+        const unique = incoming.filter((e) => e && (e.id == null || !structIds.has(e.id)));
+        for (const e of unique) {
+          if (e.id != null) structIds.add(e.id);
+        }
+        structEntries = unique.concat(structEntries);
+        hasMore = Boolean(page?.hasMore);
+        maxBufferLines = Math.max(maxBufferLines, structEntries.length + PAGE_SIZE);
+        addedNodes = document.createDocumentFragment();
+        for (const e of unique) {
+          if (matchesStruct(e)) addedNodes.appendChild(makeStructLine(e));
+        }
+      } else if (archiveVal) {
+        const slash = archiveVal.indexOf('/');
+        const botId = slash >= 0 ? archiveVal.slice(0, slash) : currentBot;
+        const file = slash >= 0 ? archiveVal.slice(slash + 1) : archiveVal;
+        const qs = new URLSearchParams({
+          bot: botId,
+          file,
+          limit: String(PAGE_SIZE),
+          ...(nextCursor ? { cursor: nextCursor } : {}),
+        });
+        const page = await apiFetch(`/api/logs/archive?${qs.toString()}`);
+        if (token !== streamToken) return;
+        const incoming = Array.isArray(page?.lines) ? page.lines : [];
+        rawLines = incoming.concat(rawLines);
+        nextCursor = page?.cursor || null;
+        hasMore = Boolean(page?.hasMore);
+        maxBufferLines = Math.max(maxBufferLines, rawLines.length + PAGE_SIZE);
+        addedNodes = document.createDocumentFragment();
+        for (const line of incoming) {
+          if (matchesRaw(line, false)) addedNodes.appendChild(makeRawLine(line, false));
+        }
+      } else {
+        const qs = new URLSearchParams({
+          bot: currentBot,
+          limit: String(PAGE_SIZE),
+          ...(nextCursor ? { cursor: nextCursor } : {}),
+        });
+        const page = await apiFetch(`/api/logs/tail?${qs.toString()}`);
+        if (token !== streamToken) return;
+        const incoming = Array.isArray(page?.lines) ? page.lines : [];
+        rawLines = incoming.concat(rawLines);
+        nextCursor = page?.cursor || null;
+        hasMore = Boolean(page?.hasMore);
+        maxBufferLines = Math.max(maxBufferLines, rawLines.length + PAGE_SIZE);
+        addedNodes = document.createDocumentFragment();
+        for (const line of incoming) {
+          if (matchesRaw(line, true)) addedNodes.appendChild(makeRawLine(line, true));
+        }
+      }
+
+      if (addedNodes && addedNodes.childNodes.length > 0) {
+        // 向上翻看历史时暂停自动滚底，并锚定当前阅读位置
+        if (autoScroll) setAutoScroll(false);
+        const prevHeight = term.scrollHeight;
+        const prevTop = term.scrollTop;
+        linesBox.insertBefore(addedNodes, linesBox.firstChild);
+        term.scrollTop = prevTop + (term.scrollHeight - prevHeight);
+      }
+    } catch (e) {
+      if (token === streamToken) toast(`加载更早日志失败: ${e.message}`, false);
+    } finally {
+      if (token === streamToken) {
+        loadingOlder = false;
+        renderTopBar();
+      }
+    }
   }
 
   async function loadArchives() {
@@ -247,34 +457,60 @@ export function mountLogs(root, ctx, query) {
     }
   }
 
-  function reconnect() {
-    closeStream();
+  function resetState() {
     rawLines = [];
     structEntries = [];
-    term.innerHTML = '';
+    structIds = new Set();
+    nextCursor = null;
+    hasMore = false;
+    loadingOlder = false;
+    maxBufferLines = BASE_MAX_LINES;
+    linesBox.innerHTML = '';
+    renderTopBar();
+  }
 
-    if (currentBot === 'nonoka-assistant-bot' && asstMode === 'structured') {
+  function reconnect() {
+    streamToken += 1;
+    const token = streamToken;
+    closeStream();
+    resetState();
+    setAutoScroll(true);
+
+    if (isStructMode()) {
       statusPill.className = 'pill warn';
       statusPill.textContent = '● 连接结构化流…';
-      es = new EventSource('/api/assistant/logs/stream');
+      const url = `/api/assistant/logs/stream?format=batch&limit=${PAGE_SIZE}&group=${showGroupMessages ? '1' : '0'}`;
+      es = new EventSource(url);
       es.onopen = () => {
+        if (token !== streamToken) return;
         statusPill.className = 'pill ok';
         statusPill.textContent = '● 结构化流已连接';
       };
       es.onerror = () => {
+        if (token !== streamToken) return;
         statusPill.className = 'pill err';
         statusPill.textContent = '● Assistant 离线或断开';
       };
+      es.addEventListener('init', (ev) => {
+        if (token !== streamToken) return;
+        try {
+          const page = JSON.parse(ev.data);
+          const entries = Array.isArray(page?.entries) ? page.entries : [];
+          cancelPendingFlush();
+          structEntries = entries;
+          structIds = new Set(entries.map((e) => e?.id).filter((id) => id != null));
+          hasMore = Boolean(page?.hasMore);
+          rerender();
+        } catch {
+          /* ignore */
+        }
+      });
       es.onmessage = (ev) => {
+        if (token !== streamToken) return;
         try {
           const entry = JSON.parse(ev.data);
-          structEntries.push(entry);
-          if (structEntries.length > 1000) structEntries.shift();
-          if (matchesStruct(entry)) {
-            term.appendChild(makeStructLine(entry));
-            while (term.childElementCount > 1000) term.removeChild(term.firstChild);
-            scrollBottom();
-          }
+          pendingStruct.push(entry);
+          scheduleLiveFlush();
         } catch {
           /* ignore */
         }
@@ -286,27 +522,35 @@ export function mountLogs(root, ctx, query) {
     statusPill.className = 'pill warn';
     statusPill.textContent = '● 连接实时流…';
     const targetBot = currentBot;
-    es = new EventSource(`/stream?bot=${encodeURIComponent(targetBot)}`);
+    es = new EventSource(`/stream?bot=${encodeURIComponent(targetBot)}&limit=${PAGE_SIZE}&format=batch`);
     es.onopen = () => {
-      if (targetBot !== currentBot) return;
+      if (token !== streamToken) return;
       statusPill.className = 'pill ok';
       statusPill.textContent = '● 实时连接';
     };
     es.onerror = () => {
-      if (targetBot !== currentBot) return;
+      if (token !== streamToken) return;
       statusPill.className = 'pill err';
       statusPill.textContent = '● 断开，重连中…';
     };
-    es.onmessage = (ev) => {
-      if (targetBot !== currentBot) return;
-      const line = ev.data.replace(/\\n/g, '\n');
-      rawLines.push(line);
-      if (rawLines.length > MAX_LINES) rawLines.shift();
-      if (matchesRaw(line, true)) {
-        term.appendChild(makeRawLine(line, true));
-        while (term.childElementCount > MAX_LINES) term.removeChild(term.firstChild);
-        scrollBottom();
+    es.addEventListener('init', (ev) => {
+      if (token !== streamToken) return;
+      try {
+        const page = JSON.parse(ev.data);
+        cancelPendingFlush();
+        rawLines = Array.isArray(page?.lines) ? page.lines : [];
+        nextCursor = page?.cursor || null;
+        hasMore = Boolean(page?.hasMore);
+        rerender();
+      } catch {
+        /* ignore */
       }
+    });
+    es.onmessage = (ev) => {
+      if (token !== streamToken) return;
+      const line = ev.data.replace(/\\n/g, '\n');
+      pendingRaw.push(line);
+      scheduleLiveFlush();
     };
   }
 
@@ -316,25 +560,32 @@ export function mountLogs(root, ctx, query) {
       reconnect();
       return;
     }
+    streamToken += 1;
+    const token = streamToken;
     closeStream();
+    resetState();
+    setAutoScroll(true);
+
     statusPill.className = 'pill info';
     statusPill.textContent = '● 历史归档（只读）';
     const slash = archiveVal.indexOf('/');
     const botId = slash >= 0 ? archiveVal.slice(0, slash) : currentBot;
     const file = slash >= 0 ? archiveVal.slice(slash + 1) : archiveVal;
     try {
-      const text = await apiFetch(`/archive?bot=${encodeURIComponent(botId)}&file=${encodeURIComponent(file)}`);
-      rawLines = String(text).split(/\r?\n/).filter(Boolean);
+      const qs = new URLSearchParams({ bot: botId, file, limit: String(PAGE_SIZE) });
+      const page = await apiFetch(`/api/logs/archive?${qs.toString()}`);
+      if (token !== streamToken) return;
+      rawLines = Array.isArray(page?.lines) ? page.lines : [];
+      nextCursor = page?.cursor || null;
+      hasMore = Boolean(page?.hasMore);
       rerender();
     } catch (e) {
-      toast(`归档加载失败: ${e.message}`, false);
+      if (token === streamToken) toast(`归档加载失败: ${e.message}`, false);
     }
   });
 
   autoBtn.addEventListener('click', () => {
-    autoScroll = !autoScroll;
-    autoBtn.textContent = `自动滚动: ${autoScroll ? '开' : '关'}`;
-    autoBtn.className = `btn sm ${autoScroll ? 'primary' : ''}`;
+    setAutoScroll(!autoScroll);
     if (autoScroll) scrollBottom();
   });
 
@@ -349,8 +600,14 @@ export function mountLogs(root, ctx, query) {
     style: { width: '230px', height: '30px', padding: '4px 10px' },
     placeholder: '过滤并高亮关键字…',
     onInput: (e) => {
-      filterText = e.target.value.trim();
-      rerender();
+      const next = e.target.value.trim();
+      if (filterTimer) clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => {
+        filterTimer = null;
+        filterText = next;
+        filterLower = next.toLowerCase();
+        rerender();
+      }, FILTER_DEBOUNCE_MS);
     },
   });
 
@@ -376,7 +633,9 @@ export function mountLogs(root, ctx, query) {
           onClick: () => {
             rawLines = [];
             structEntries = [];
-            term.innerHTML = '';
+            structIds = new Set();
+            linesBox.innerHTML = '';
+            renderTopBar();
           },
         }, '清屏'),
       ),
@@ -390,6 +649,7 @@ export function mountLogs(root, ctx, query) {
 
   return () => {
     ctx.setWide(false);
+    if (filterTimer) clearTimeout(filterTimer);
     closeStream();
   };
 }

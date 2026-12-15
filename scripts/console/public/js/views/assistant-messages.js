@@ -164,7 +164,7 @@ export function mountAssistantMessages(root, ctx) {
 
   function connectStream() {
     if (es) { es.close(); es = null; }
-    es = new EventSource('/api/assistant/logs/stream');
+    es = new EventSource('/api/assistant/logs/stream?limit=0');
     es.onopen = () => {
       livePill.className = 'pill ok';
       livePill.textContent = '● 实时连接';

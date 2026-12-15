@@ -7,7 +7,8 @@ import {
   buildSessionCookie, checkAuth, isAuthRequired, readJsonBody, sendJson, verifyToken,
 } from './auth';
 import {
-  handleLogStream, listBotArchives, readAllLines, resolveTarget, startLogWatchers,
+  handleLogStream, listBotArchivesAsync, readAllLines, readArchivePage, readMergedLogPage,
+  resolveTarget, startLogWatchers,
 } from './logs';
 import {
   buildZip, listBackups, resolveBackupFile, sendGzip, sendMemoryDbSnapshot, startBackupScheduler,
@@ -271,13 +272,50 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return;
   }
 
+  if (pathname === '/api/logs/tail' && req.method === 'GET') {
+    const target = resolveTarget(url);
+    if (!target) {
+      sendJson(res, 404, { error: '未知机器人' });
+      return;
+    }
+    const limitRaw = Number(url.searchParams.get('limit') || 200);
+    const limit = Number.isFinite(limitRaw) ? limitRaw : 200;
+    const cursor = url.searchParams.get('cursor');
+    const page = await readMergedLogPage(target, limit, cursor);
+    sendJson(res, 200, page);
+    return;
+  }
+
+  if (pathname === '/api/logs/archive' && req.method === 'GET') {
+    const target = resolveTarget(url);
+    if (!target || target === 'all') {
+      sendJson(res, 400, { error: '请指定有效的机器人' });
+      return;
+    }
+    const name = url.searchParams.get('file') || '';
+    const archives = await listBotArchivesAsync(target);
+    const found = archives.find((a) => a.name === name);
+    if (!found) {
+      sendJson(res, 404, { error: '未找到该归档日志' });
+      return;
+    }
+    const limitRaw = Number(url.searchParams.get('limit') || 200);
+    const limit = Number.isFinite(limitRaw) ? limitRaw : 200;
+    const cursor = url.searchParams.get('cursor');
+    const page = await readArchivePage(found.abs, limit, cursor);
+    sendJson(res, 200, page);
+    return;
+  }
+
   if (pathname === '/archives' && req.method === 'GET') {
     const target = resolveTarget(url);
     if (!target) {
       res.writeHead(404).end('未知机器人');
       return;
     }
-    const entries = target === 'all' ? BOTS.flatMap(listBotArchives) : listBotArchives(target);
+    const entries = target === 'all'
+      ? (await Promise.all(BOTS.map(listBotArchivesAsync))).flat()
+      : await listBotArchivesAsync(target);
     const list = entries
       .sort((a, b) => b.mtime - a.mtime)
       .map(({
@@ -296,7 +334,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return;
     }
     const name = url.searchParams.get('file') || '';
-    const found = listBotArchives(target).find((a) => a.name === name);
+    const archives = await listBotArchivesAsync(target);
+    const found = archives.find((a) => a.name === name);
     if (!found) {
       res.writeHead(404).end('未找到该归档日志');
       return;
@@ -311,7 +350,11 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       res.writeHead(404).end('未知机器人');
       return;
     }
-    handleLogStream(req, res, target);
+    const rawTail = url.searchParams.get('tail') ?? url.searchParams.get('limit');
+    const parsedTail = rawTail !== null && rawTail !== '' ? Number(rawTail) : undefined;
+    const tail = parsedTail !== undefined && Number.isFinite(parsedTail) ? parsedTail : undefined;
+    const batch = url.searchParams.get('format') === 'batch';
+    handleLogStream(req, res, target, { tail, batch });
     return;
   }
 
