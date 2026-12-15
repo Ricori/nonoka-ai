@@ -61,8 +61,9 @@ export function proxyToUpstream(
     });
   });
 
-  req.on('close', () => {
-    if (!proxyReq.destroyed) proxyReq.destroy();
+  // req 的 close 在请求体读完时就会触发，判断客户端断开要看 res
+  res.on('close', () => {
+    if (!res.writableFinished && !proxyReq.destroyed) proxyReq.destroy();
   });
 
   if (req.method === 'GET' || req.method === 'HEAD') {
