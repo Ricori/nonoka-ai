@@ -43,7 +43,7 @@ export interface BotConfig {
       };
       /** 黑名单 QQ，名单内的人不再抽取、更新记忆 */
       blackUserIds?: number[];
-      /** 攒够多少条「有信息量」的消息触发一次抽取，默认 30 */
+      /** 攒够多少条「有信息量」的消息触发一次抽取，默认 10 */
       extractThreshold?: number;
       /** 同一个人两次抽取之间的最小间隔分钟数，默认 240 */
       extractCooldownMin?: number;
@@ -54,7 +54,7 @@ export interface BotConfig {
       enable?: boolean;
       /** 白名单群号，留空则所有开了 AI 回复的群都能画 */
       whiteGroupIds?: number[];
-      /** 每群每日出图上限，默认 5 */
+      /** 每群每日出图上限，默认 15 */
       dailyLimit?: number;
       /** 同群两次出图之间的冷却秒数，默认 120 */
       cooldownSec?: number;

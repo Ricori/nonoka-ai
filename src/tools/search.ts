@@ -4,6 +4,12 @@ import { printLog } from '@/utils/print';
 /** 每群每日联网搜索上限 */
 const DEFAULT_DAILY_LIMIT = 20;
 
+/** 供配置面板展示的默认值 */
+export const SEARCH_DEFAULTS = {
+  enable: true,
+  dailyLimit: DEFAULT_DAILY_LIMIT,
+} as const;
+
 function getConfig() {
   return botConfig.aiReply.search ?? {};
 }

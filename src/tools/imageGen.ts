@@ -28,6 +28,14 @@ const DEFAULT_DAILY_LIMIT = 15;
 /** 同群两次出图之间的冷却（秒） */
 const DEFAULT_COOLDOWN_SEC = 120;
 
+/** 供配置面板展示的默认值 */
+export const IMAGE_GEN_DEFAULTS = {
+  enable: true,
+  dailyLimit: DEFAULT_DAILY_LIMIT,
+  cooldownSec: DEFAULT_COOLDOWN_SEC,
+  size: DEFAULT_SIZE,
+} as const;
+
 /**
  * 图最早也要等这么久才发。
  *
