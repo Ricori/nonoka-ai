@@ -34,7 +34,7 @@
       "imageGen": {
         "enable": false,
         "whiteGroupIds": [],
-        "dailyLimit": 5,
+        "dailyLimit": 15,
         "cooldownSec": 120,
         "size": "1024x1024"
       },

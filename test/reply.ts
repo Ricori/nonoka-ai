@@ -5,6 +5,7 @@ import { GroupReplyTrigger, scoreMoment } from '@/chat/trigger';
 import { matchAlias, normalizeAlias, normalizeText } from '@/memory/identity/nameMatch';
 import { canSearch, getSearchUsage, noteSearchUsed } from '@/tools/search';
 import { sanitizePrompt } from '@/service/imageGen';
+import { readCaption } from '@/tools/imageGen';
 
 const user = (message: string, isMentionMe = false): FormattedMessage => ({
   role: 'user', userId: 1, isMentionMe, message,
@@ -95,6 +96,21 @@ const user = (message: string, isMentionMe = false): FormattedMessage => ({
   assert.ok(!/15|year[\s-]?old|high[\s-]?school/i.test(en), en);
   assert.ok(en.includes('anime girl') && en.includes('uniform'), en);
   console.log('✓ 画图 prompt：中英文年龄与年级都被抹掉，主体不误伤');
+}
+
+// -------- 画图配文 --------
+{
+  assert.equal(readCaption(' 牛蛙来了 || 真的吃得下吗 '), '牛蛙来了 || 真的吃得下吗');
+  assert.equal(readCaption('牛蛙来了\n真的吃得下吗'), '牛蛙来了 || 真的吃得下吗');
+  assert.equal(readCaption('\n牛蛙来了\n'), '牛蛙来了');
+  assert.equal(readCaption('牛蛙来了 || 真的吃得下吗 || [表情: 得意]'), '牛蛙来了 || 真的吃得下吗 || [表情: 得意]');
+  const invalid = [
+    undefined, 42, '', ' || ', '[表情: 得意]', '字'.repeat(61),
+    '[CQ:at,qq=all] 来看', 'https://example.com/a.png',
+    '第一句 || 第二句 || 第三句', '牛蛙来了 || [表情: 得意] || [表情: 害羞] || [表情: 好]',
+  ];
+  for (const raw of invalid) assert.equal(readCaption(raw), null);
+  console.log('✓ 画图配文：正常内容直接用，缺失、过长、分段过多、只有表情或带链接时走兜底');
 }
 
 // -------- 搜索每群开关与日额度 --------

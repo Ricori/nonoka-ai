@@ -61,7 +61,7 @@ const pacing = { initiative: false, allowSticker: true };
   assert.equal(schema(compact),schema(full));
   assert.equal(compact.length,4);
   for (const [i,tool] of compact.entries()) assert.ok(JSON.stringify(tool).length < JSON.stringify(full[i]).length);
-  assert.match(compact.find(t=>t.name==='draw_image')!.description,/只请稍等/);
+  assert.match(compact.find(t=>t.name==='draw_image')!.description,/勿声称完成/);
   const other = { ...full[0], name: 'unrecognized' };
   assert.equal(compactTool(other),other);
   console.log('✓ 动态窗口保护提问、改口、引用、发图和先前问答，精简工具不改变参数约束');

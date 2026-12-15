@@ -1,7 +1,8 @@
 import type { ToolDef } from '@/service/llm';
 
 const keywords = '补充同义词、别名或具体名称，不重复 query。';
-const wait = '约一两分钟后系统自动发图配文。调用后只请稍等，勿声称完成、描述结果或贴链接。';
+const wait = '约一两分钟后系统自动发图和 caption。调用后先接一句对方想画的东西或玩笑（听得出答应了即可），不用交代进度，勿声称完成、描述结果或贴链接。';
+const caption = '随图发出的一句话，20 字内，接对方想画的东西或当时的玩笑，不用放哪张图都行的套话。此时还没看到图，勿描述画面细节，勿提等待。';
 
 const descriptions = new Map<string, [string, Record<string, string>]>([
   ['recall_memory', ['查群友身份、近况、喜好或关系。', {
@@ -18,9 +19,11 @@ const descriptions = new Map<string, [string, Record<string, string>]>([
   }]],
   ['draw_image', [`应邀画图或想分享画面时用。${wait}`, {
     prompt: '中英文详述画面、构图和风格，不写年龄或年级。',
+    caption,
   }]],
   ['edit_image', [`按请求修改群友发送或引用的图片，系统自动提供底图。${wait}`, {
     prompt: '描述修改后的画面，不写年龄或年级。',
+    caption,
   }]],
 ]);
 
