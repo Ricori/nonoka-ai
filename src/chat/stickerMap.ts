@@ -22,6 +22,11 @@ const STICKER_MAP: Record<string, string> = {
   疑问: 'yiwen.jpg',
 };
 
+/** 群友的表情在上下文里只显示 [表情]，模型照抄时没有对应图片，发送前去掉。 */
+export function dropStickerPlaceholder(text: string): string {
+  return text.replace(/\[表情\]/g, '');
+}
+
 // 匹配 [表情: 关键词] 格式
 const regex = /\[表情:\s*(.*?)\]/g;
 
@@ -29,6 +34,13 @@ export function stickerCode(keyword: string): string {
   if (!Object.hasOwn(STICKER_MAP, keyword)) return '';
   const picPath = path.resolve(STICKER_DIR, STICKER_MAP[keyword]);
   return getImgCode(`file:///${picPath.replace(/\\/g, '/')}`, true);
+}
+
+/** 由已发送的图片路径还原历史标记，只留表情名，不暴露本地路径。 */
+export function stickerLabel(file = ''): string {
+  const name = path.posix.basename(file);
+  const keyword = Object.keys(STICKER_MAP).find((key) => STICKER_MAP[key] === name);
+  return keyword ? `[表情: ${keyword}]` : '[表情]';
 }
 
 /**

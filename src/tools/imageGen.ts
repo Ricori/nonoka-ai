@@ -2,7 +2,7 @@ import bot from '@/bot';
 import { botConfig } from '@/config';
 import { printLog } from '@/utils/print';
 import { getImgCode } from '@/utils/msgCode';
-import { randomText, sleep } from '@/utils/function';
+import { sleep } from '@/utils/function';
 import { editImage, generateImage, type ImageResult } from '@/service/imageGen';
 import type { ToolDef } from '@/service/llm';
 
@@ -23,10 +23,18 @@ import type { ToolDef } from '@/service/llm';
 const DEFAULT_SIZE = '1024x1024';
 
 /** 每群每日出图上限 */
-const DEFAULT_DAILY_LIMIT = 5;
+const DEFAULT_DAILY_LIMIT = 15;
 
 /** 同群两次出图之间的冷却（秒） */
 const DEFAULT_COOLDOWN_SEC = 120;
+
+/** 供配置面板展示的默认值 */
+export const IMAGE_GEN_DEFAULTS = {
+  enable: true,
+  dailyLimit: DEFAULT_DAILY_LIMIT,
+  cooldownSec: DEFAULT_COOLDOWN_SEC,
+  size: DEFAULT_SIZE,
+} as const;
 
 /**
  * 图最早也要等这么久才发。
@@ -39,11 +47,19 @@ const MIN_DELIVER_DELAY = 5000;
 /** 图已发出 / 翻车的状态还值得告诉模型多久。再久话题早过去了，重提反而突兀 */
 const NOTICE_TTL = 6 * 60 * 1000;
 
+/** 交图配文由模型在调用时一起写好，不用等图出来再多请求一次 */
+const CAPTION_FIELD = {
+  type: 'string',
+  description: '图画好后随图发出的一句话，用你平时说话的口吻，20 字以内，可以用 || 分成两条。'
+    + '接着对方想画的东西或当时的玩笑说，每次都不一样，别用「画好了 前辈看看」这种放哪张图都行的话。'
+    + '你写的时候还没看到图，所以别描述画面细节，也别提等待。',
+};
+
 const DRAW_IMAGE_TOOL: ToolDef = {
   name: 'draw_image',
   description: '画一张图发到群里。群友让你画点什么、或者话题聊到某个画面你想画给大家看的时候用。'
-    + '注意图不会立刻出现：调用之后要一两分钟才画得完，画完系统会自动把图发到群里、还会自动配一句话。'
-    + '所以调完这个工具你只能说一句让对方稍等，'
+    + '注意图不会立刻出现：调用之后要一两分钟才画得完，画完系统会自动把图和 caption 发到群里。'
+    + '调完这个工具先接一句对方想画的东西或玩笑，听得出你答应了就行，不用交代进度，'
     + '不可以说图已经画好、不可以描述图的内容、不可以贴链接。',
   input_schema: {
     type: 'object',
@@ -55,8 +71,9 @@ const DRAW_IMAGE_TOOL: ToolDef = {
           + '画风本身就决定了角色看起来多大，写了会被画图服务的内容审核拒掉，整张图都出不来。'
           + '直接写「少女」「女孩子」「anime girl」就够了。',
       },
+      caption: CAPTION_FIELD,
     },
-    required: ['prompt'],
+    required: ['prompt', 'caption'],
   },
 };
 
@@ -65,8 +82,9 @@ const EDIT_IMAGE_TOOL: ToolDef = {
   description: '以刚才那位群友发给你的那张图为底做修改，改完发到群里。'
     + '群友把图发给你（或者引用了一张图）并让你改点什么的时候用。'
     + '底图由系统自动带上，你不用管是哪张。'
-    + '和 draw_image 一样，改完的图要一两分钟才出来，届时会自动发出并配一句话，'
-    + '你这次回复只能让对方稍等，不可以说已经改好、也不可以描述图的内容。',
+    + '和 draw_image 一样，改完的图要一两分钟才出来，届时会连同 caption 自动发出，'
+    + '你这次回复先接一句对方的要求或玩笑，听得出你答应了就行，不用交代进度，'
+    + '不可以说已经改好、不可以描述图的内容、不可以贴链接。',
   input_schema: {
     type: 'object',
     properties: {
@@ -75,8 +93,9 @@ const EDIT_IMAGE_TOOL: ToolDef = {
         description: '要怎么改，描述改完之后画面应该是什么样子。'
           + '和 draw_image 一样，不要写年龄和年级，会被内容审核拒掉。',
       },
+      caption: CAPTION_FIELD,
     },
-    required: ['prompt'],
+    required: ['prompt', 'caption'],
   },
 };
 
@@ -213,7 +232,7 @@ function noteQuotaSettled(groupId: number, ok: boolean) {
   });
 }
 
-/** 图发出去时一起说的话。裸图甩出来太突兀，用人设的语气配一句才像真人交作业 */
+/** 模型没写配文时的兜底。裸图甩出来太突兀，得配一句才像真人交作业 */
 const DONE_TEXTS = [
   '画好啦 || 欸嘿嘿 前辈快夸夸',
   '铛铛 || 乃乃香的大作',
@@ -236,6 +255,41 @@ const BLOCKED_TEXTS = [
   '这个不让画诶 || 前辈换个说法试试',
 ];
 
+/** 各组固定文案上次抽到的那句，避免连着两次一样 */
+const lastPicked = new Map<string[], string>();
+
+function pickText(texts: string[]): string {
+  const rest = texts.filter((t) => t !== lastPicked.get(texts));
+  const pool = rest.length ? rest : texts;
+  const text = pool[Math.floor(Math.random() * pool.length)];
+  lastPicked.set(texts, text);
+  return text;
+}
+
+/** 超过这个长度多半不是配文，按没写处理 */
+const MAX_CAPTION_LENGTH = 60;
+
+/** 配文最多允许的正文段数（末尾可额外附一条表情气泡） */
+const MAX_CAPTION_TEXT_PARTS = 2;
+
+/** 取模型写的配文，缺失、过长、分段过多或没有正文时返回 null 走兜底 */
+export function readCaption(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const parts = raw
+    .trim()
+    .replace(/\s*\r?\n\s*/g, ' || ')
+    .split('||')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const textParts = parts.filter((part) => /[\p{L}\p{N}]/u.test(part.replace(/\[[^\]]*\]/g, '')));
+  if (!textParts.length || textParts.length > MAX_CAPTION_TEXT_PARTS || parts.length > MAX_CAPTION_TEXT_PARTS + 1) {
+    return null;
+  }
+  const text = parts.join(' || ');
+  if (text.length > MAX_CAPTION_LENGTH || /\[CQ:|https?:/i.test(text)) return null;
+  return text;
+}
+
 export interface ImageToolContext {
   srcImgUrl?: string;
   /** 配文发送并记入会话历史的回调，由 chat 层注入以避免 tools 反向依赖 chat */
@@ -248,6 +302,7 @@ async function deliverImage(
   task: Promise<ImageResult>,
   label: string,
   prompt: string,
+  caption: string | null,
   onSay?: (text: string) => Promise<void>,
 ) {
   const startedAt = Date.now();
@@ -268,7 +323,7 @@ async function deliverImage(
       // 状态先落再发话：发这几条要几秒，这期间进来的回复该按「图已交」来说
       delivered = true;
       setDrawState(groupId, 'done', prompt);
-      await say(randomText(DONE_TEXTS));
+      await say(caption ?? pickText(DONE_TEXTS));
       bot.sendGroupMsg(groupId, getImgCode(result.file));
     } else {
       printLog(`[ImageTool] ${label} ${blocked ? '被内容审核拦下' : '出图失败'} (${groupId})`);
@@ -279,7 +334,7 @@ async function deliverImage(
     // 一定要落状态，否则一次失败就把这个群永久锁死
     if (!delivered) {
       setDrawState(groupId, blocked ? 'blocked' : 'failed', prompt);
-      await say(randomText(blocked ? BLOCKED_TEXTS : FAIL_TEXTS)).catch(() => { });
+      await say(pickText(blocked ? BLOCKED_TEXTS : FAIL_TEXTS)).catch(() => { });
     }
     noteQuotaSettled(groupId, delivered);
   }
@@ -297,7 +352,7 @@ export async function runImageTool(
   ctx: ImageToolContext = {},
 ): Promise<string> {
   const { srcImgUrl, onSay } = ctx;
-  const input = (rawInput ?? {}) as { prompt?: string };
+  const input = (rawInput ?? {}) as { prompt?: string, caption?: unknown };
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
   if (!prompt) {
     printLog(`[ImageTool] ${name} -> 缺少 prompt`);
@@ -334,13 +389,14 @@ export async function runImageTool(
     ? editImage(srcImgUrl!, prompt, size)
     : generateImage(prompt, size);
 
-  printLog(`[ImageTool] ${name}(${prompt}) -> 开始出图 (${groupId})`);
+  const caption = readCaption(input.caption);
+  printLog(`[ImageTool] ${name}(${prompt}) -> 开始出图 (${groupId})${caption ? `，配文: ${caption}` : '（配文走兜底）'}`);
   // 故意不 await：出图要 20~130s，等下去整条回复链路都得卡住
-  deliverImage(groupId, task, name, prompt, onSay);
+  deliverImage(groupId, task, name, prompt, caption, onSay);
 
   // 说清楚「现在还没画完」：只靠工具描述压不住，模型被追问几轮之后
   // 很容易顺着「不许复读」的人设要求escalate成「画好了」
-  return '已经开始画了，但是图现在还没出来，要一两分钟。画完系统会自动发到群里、还会自动配一句话，不用你操心。'
-    + '你这次回复只能说一句让对方稍等，'
+  return '已经开始画了，但是图现在还没出来，要一两分钟。画完系统会自动连同你写的配文发到群里，不用你操心。'
+    + '现在接一句对方想画的东西或玩笑，听得出你答应了就行，不用交代进度（「等一下」「在画了」「这就动笔」都不必说），也别把配文提前说掉。'
     + '绝对不能说「画好了」「画完了」「发出来了」，也不能描述图的内容或者贴链接。';
 }

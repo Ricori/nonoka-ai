@@ -1,11 +1,5 @@
 import { extractCQCodes, hasCQCode } from './msgCode';
 
-/** 返回文本数组中随机文本 */
-export function randomText(textArr: string[]) {
-  const i = Math.floor(Math.random() * textArr.length);
-  return textArr[i];
-}
-
 /** 判断消息是否有图片 */
 export function hasImage(msg: string) {
   // 残缺的图片 CQ 码解析不出图，不算有图，调用方可放心取 getImgs(msg)[0]

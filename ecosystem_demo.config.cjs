@@ -1,5 +1,8 @@
 const path = require('path');
 
+/** 统一控制台与 Nonoka AI 共用的访问令牌（Assistant 的 /ask 回调令牌仍独立维护） */
+const CONSOLE_TOKEN = 'your-console-token';
+
 module.exports = {
   apps: [
     {
@@ -16,10 +19,6 @@ module.exports = {
       restart_delay: 3000,        // 崩溃后等 3s 再拉起
       watch: false,               // 不监听文件变动自动重启
 
-      env: {
-        NODE_ENV: 'production',
-      },
-
       // 日志
       out_file: path.join(__dirname, 'logs/out.log'),
       error_file: path.join(__dirname, 'logs/error.log'),
@@ -27,13 +26,14 @@ module.exports = {
       log_date_format: 'YYYY-MM-DD HH:mm:ss',
 
       env: {
-        ADMIN_HOST: '0.0.0.0',
+        NODE_ENV: 'production',
+        ADMIN_HOST: '127.0.0.1',
         ADMIN_PORT: 9616,
-        ADMIN_TOKEN: 'admintoken',
+        ADMIN_TOKEN: CONSOLE_TOKEN,
       },
     },
     {
-      // 日志网页服务：tail 上面的日志文件，用浏览器实时查看
+      // 统一控制台服务：汇聚双 Bot 管理、实时/归档日志、PM2 运维与记忆库备份
       name: 'nonoka-log',
       script: path.join(__dirname, 'scripts/log-server.ts'),
       interpreter: 'node',
@@ -43,7 +43,7 @@ module.exports = {
       env: {
         LOG_HOST: '0.0.0.0',
         LOG_PORT: 9615,
-        LOG_TOKEN: 'logtoken',
+        LOG_TOKEN: CONSOLE_TOKEN,
         // 第二个机器人路径（默认同级 ../nonoka-assistant-bot，路径不同时取消注释修改）
         // ASSISTANT_ROOT: path.resolve(__dirname, '../nonoka-assistant-bot'),
       },

@@ -32,7 +32,11 @@ node_modules/
 
 # Agents
 CLAUDE.md
+AGENTS.md
 .claude/
 
 # Docs
 docs/
+
+# Local SSH keys
+.ssh/

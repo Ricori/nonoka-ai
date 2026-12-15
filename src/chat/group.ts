@@ -14,6 +14,7 @@ import messageStorage from './storage/message';
 import { formatMessage } from './format';
 import { sendSegmentedReply, type SmartPacing } from './replySender';
 import { smartPacing } from './smartBubbles';
+import { dropStickerPlaceholder } from './stickerMap';
 import { GroupReplyTrigger } from './trigger';
 import { generateGroupReply } from './generateReply';
 import { SessionQueue } from './sessionQueue';
@@ -111,7 +112,13 @@ class GroupChatHandler {
     const started = Date.now();
     const reply = await generateGroupReply(groupId, targets, turn.chance);
     const generated = Date.now();
-    const timing = `mode=${initiative ? 'initiative' : 'mention'} targets=${targets.length} wait_ms=${started - turn.started} generate_ms=${generated - started}`;
+    const timing = [
+      `group=${groupId}`,
+      `mode=${initiative ? 'initiative' : 'mention'}`,
+      `targets=${targets.length}`,
+      `wait_ms=${started - turn.started}`,
+      `generate_ms=${generated - started}`,
+    ].join(' ');
     if (!reply || skip()) {
       if (reply) noteCancelled();
       printLog(`[GroupChat] ${timing} sent=false reason=${reply ? 'cancelled' : 'no_reply'}`);
@@ -130,11 +137,12 @@ class GroupChatHandler {
       if (initiative) this.trigger.recordHit(groupId);
       else if (botConfig.aiReply.behavior?.recentExchanges) messageStorage.exchanges.remember(groupId, targets, sent);
     }
-    printLog(`[GroupChat] ${timing} send_ms=${Date.now() - generated} sent=${!!sent}`);
+    const content = (sent || reply.message).replace(/\r?\n/g, '\\n');
+    printLog(`[GroupChat] ${timing} send_ms=${Date.now() - generated} sent=${!!sent} reply=${content}`);
   }
 
   private async sendVoice(groupId: number, text: string, pacing?: SmartPacing): Promise<string> {
-    const message = text.replace(/\[表情[:：]\s*(.*?)\]/g, '').replace(/\|\|/g, ' ').trim();
+    const message = dropStickerPlaceholder(text).replace(/\[表情[:：]\s*(.*?)\]/g, '').replace(/\|\|/g, ' ').trim();
     const send = (msg: string) => bot.sendGroupMsg(groupId, msg);
     if (!message) return sendSegmentedReply(text, send, pacing, noteDelivery);
 

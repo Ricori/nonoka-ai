@@ -5,13 +5,6 @@ import { measuring, noteResponse } from '@/utils/replyMetrics';
 import { printError } from '@/utils/print';
 import type { FormattedMessage } from '@/types/message';
 
-/**
- * 工具定义的发送策略。
- * - 'lean'：按单轮状态裁剪工具、末轮抽掉 tools，整体下发的 token 最少
- * - 'cache' 保留工具定义，末轮禁止执行工具
- */
-export const PROMPT_LAYOUT: 'lean' | 'cache' = 'lean';
-
 // 单次回复最多等待 100s
 const REPLY_TIMEOUT = 100000;
 // 重排等待时间含网络余量
@@ -24,9 +17,12 @@ const FINAL_RESERVE = 20_000;
 // 同一工具轮的查询向量、重排共享截止时间，后台巩固不受影响。
 const toolSignal = new AsyncLocalStorage<AbortSignal>();
 
-function getServiceUrl(path: string) {
+function serviceRequest(path: string) {
   const { baseUrl, apiKey } = botConfig.nonokaService;
-  return `${baseUrl}${path}?apikey=${apiKey}`;
+  return {
+    url: `${baseUrl}${path}`,
+    headers: { Authorization: `Bearer ${apiKey}` },
+  };
 }
 
 /** 只保留服务端认的字段，别把 userId、isMentionMe 这些本地状态发出去 */
@@ -44,12 +40,17 @@ function readTextReply(data?: ChatReply | null): ChatReply | null {
   return { text: data.text, replyProfile: data.replyProfile === 'smart' ? 'smart' : undefined };
 }
 
-/** context 为当前群聊环境描述 */
+/** context 为当前群聊环境描述，sessionKey 用于服务端按会话隔离缓存 */
 export async function getLLMReply(
   formattedMessage: FormattedMessage[],
   context?: string,
+  sessionKey?: string,
 ): Promise<ChatReply | null> {
-  const data = await postReply({ messages: toDTO(formattedMessage), context }, REPLY_TIMEOUT);
+  const data = await postReply({
+    messages: toDTO(formattedMessage),
+    context,
+    ...(sessionKey ? { sessionKey } : {}),
+  }, REPLY_TIMEOUT);
   return readTextReply(data);
 }
 
@@ -63,9 +64,10 @@ export interface RerankScope { asOf: string; subject?: string }
 
 /** 检索证据重排，失败返回 null，由调用方降级 */
 export async function rerankEvidence(query: string, candidates: RerankCandidate[], scope?: RerankScope): Promise<string | null> {
-  const ret = await Axios.post(getServiceUrl('/llm/rerank'), { query, candidates, ...(scope ? { scope } : {}) }, { timeout: RERANK_TIMEOUT, signal: toolSignal.getStore() })
+  const { url, headers } = serviceRequest('/api/llm/memory/rerank');
+  const ret = await Axios.post(url, { query, candidates, ...(scope ? { scope } : {}) }, { headers, timeout: RERANK_TIMEOUT, signal: toolSignal.getStore() })
     .catch(() => { printError('[LLM rerank] 证据服务不可用'); return null; });
-  return ret?.data?.success === true && Array.isArray(ret.data.decisions)
+  return Array.isArray(ret?.data?.decisions)
     ? JSON.stringify({ decisions: ret.data.decisions }) : null;
 }
 
@@ -79,8 +81,6 @@ export interface ToolUse {
   id: string;
   name: string;
   input: unknown;
-  /** 仅在这一轮工具结果回传时保留，不写入历史。 */
-  thoughtSignature?: string;
 }
 
 interface ToolRound {
@@ -91,15 +91,21 @@ interface ToolRound {
 /** 本地执行一次工具调用，返回给模型看的文本 */
 export type ToolRunner = (name: string, input: unknown) => Promise<string>;
 
-/** 发一次 /llm/reply，可能拿到文本，也可能拿到「要调工具」 */
+/** 发一次 /api/llm/reply，可能拿到文本，也可能拿到「要调工具」 */
 async function postReply(body: object, timeout: number) {
+  const { url, headers } = serviceRequest('/api/llm/reply');
   const request = measuring() ? { ...body, includeMetrics: true } : body;
-  const ret = await Axios.post(getServiceUrl('/llm/reply'), request, { timeout }).catch((e) => {
+  const ret = await Axios.post(url, request, { headers, timeout }).catch((e) => {
     printError(`[LLM reply error] ${e.message}`);
     return null;
   });
   noteResponse(ret?.data);
   return ret?.data ?? null;
+}
+
+export interface ReplyToolOptions {
+  enableSearch?: boolean;
+  onSearchUsed?: (count: number) => void;
 }
 
 /**
@@ -114,6 +120,8 @@ export async function getLLMReplyWithTools(
   runTool: ToolRunner,
   maxRounds: number,
   initiative = false,
+  sessionKey?: string,
+  options: ReplyToolOptions = {},
 ): Promise<ChatReply | null> {
   const messages = toDTO(formattedMessage);
   const rounds: ToolRound[] = [];
@@ -127,15 +135,19 @@ export async function getLLMReplyWithTools(
     const data = await postReply({
       messages,
       context,
+      ...(sessionKey ? { sessionKey } : {}),
       initiative,
       allowInitiativeSkip,
-      // 工具定义可以保留，实际调用仍由轮次限制决定。
-      ...(canUseTools || PROMPT_LAYOUT === 'cache' ? { tools } : {}),
+      ...(canUseTools && tools.length ? { tools } : {}),
+      ...(canUseTools && options.enableSearch ? { enableSearch: true } : {}),
       allowTools: canUseTools,
       ...(rounds.length ? { toolRounds: rounds } : {}),
     }, Math.min(remaining, REPLY_TIMEOUT));
 
     if (!data) return null;
+    if (typeof data.searches === 'number' && Number.isSafeInteger(data.searches) && data.searches > 0) {
+      options.onSearchUsed?.(data.searches);
+    }
     if (data.stopReason !== 'tool_use') return readTextReply(data);
 
     if (!canUseTools) return null;
@@ -176,9 +188,11 @@ export async function extractMemory(
   messages: string[],
   existing: { id: number, kind: string, text: string, pinned: boolean }[],
 ): Promise<MemoryOpDTO[] | null> {
-  const ret = await Axios.post(getServiceUrl('/llm/memory/extract'), {
+  const { url, headers } = serviceRequest('/api/llm/memory/extract');
+  const ret = await Axios.post(url, {
     nickName, messages, existing,
   }, {
+    headers,
     timeout: COMMON_TIMEOUT,
   }).catch((e) => {
     printError(`[LLM memory extract error] ${e.message}`);
@@ -202,7 +216,9 @@ export interface EmbedResult {
 export async function embedTexts(texts: string[]): Promise<EmbedResult | null> {
   if (texts.length === 0) return { vectors: [], model: null };
 
-  const ret = await Axios.post(getServiceUrl('/llm/embed'), { texts }, {
+  const { url, headers } = serviceRequest('/api/llm/embed');
+  const ret = await Axios.post(url, { texts }, {
+    headers,
     signal: toolSignal.getStore(),
     timeout: COMMON_TIMEOUT,
   }).catch((e) => {

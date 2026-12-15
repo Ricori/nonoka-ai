@@ -13,18 +13,6 @@ export interface BotConfig {
     /** API服务密钥 */
     apiKey: string;
   };
-  /** 第三方服务 API 密钥（不通过管理面板读取或修改，直接编辑 config.json） */
-  apiKeys: {
-    /** 画图上游 */
-    imageGen: {
-      /** 图片接口地址 */
-      baseUrl: string;
-      /** 上游密钥 */
-      apiKey: string;
-      /** 图片生成配置 */
-      model: string;
-    };
-  };
   /** AI回复 */
   aiReply: {
     /** 是否开启AI回复 */
@@ -38,8 +26,6 @@ export interface BotConfig {
     /** 未开启的实验保持原有消息编排，队列与发送确认始终生效。 */
     behavior?: {
       compactContext?: boolean;
-      /** 默认开启。设为 false 恢复逐条移动的群聊窗口。 */
-      blockContext?: boolean;
       markTargets?: boolean;
       dynamicDebounce?: boolean;
       mergePrivate?: boolean;
@@ -57,7 +43,7 @@ export interface BotConfig {
       };
       /** 黑名单 QQ，名单内的人不再抽取、更新记忆 */
       blackUserIds?: number[];
-      /** 攒够多少条「有信息量」的消息触发一次抽取，默认 30 */
+      /** 攒够多少条「有信息量」的消息触发一次抽取，默认 10 */
       extractThreshold?: number;
       /** 同一个人两次抽取之间的最小间隔分钟数，默认 240 */
       extractCooldownMin?: number;
@@ -68,23 +54,21 @@ export interface BotConfig {
       enable?: boolean;
       /** 白名单群号，留空则所有开了 AI 回复的群都能画 */
       whiteGroupIds?: number[];
-      /** 每群每日出图上限，默认 5 */
+      /** 每群每日出图上限，默认 15 */
       dailyLimit?: number;
       /** 同群两次出图之间的冷却秒数，默认 120 */
       cooldownSec?: number;
       /** 出图尺寸，默认 1024x1024 */
       size?: string;
     };
-    /** 联网搜索工具。整块可省略，省略时按代码里的默认值走（默认开启） */
+    /** 联网搜索。整块可省略，省略时按代码里的默认值走（默认开启） */
     search?: {
-      /** 是否允许模型调用搜索工具，默认 true，要关得显式写 false */
+      /** 是否允许回复时联网搜索，默认 true，要关得显式写 false */
       enable?: boolean;
       /** 白名单群号，留空则所有开了 AI 回复的群都能搜 */
       whiteGroupIds?: number[];
       /** 每群每日搜索上限，默认 20 */
       dailyLimit?: number;
-      /** 单次返回的结果条数，默认 5，上限 8 */
-      count?: number;
     };
   };
 }

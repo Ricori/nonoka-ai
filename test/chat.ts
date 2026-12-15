@@ -7,12 +7,10 @@ import { handlePrivateMessage } from '@/chat/private';
 import { sendSegmentedReply } from '@/chat/replySender';
 import { smartBubbles, smartPacing } from '@/chat/smartBubbles';
 import { compactGroupHistory, explicitlyClosed, RecentExchanges } from '@/chat/context';
-import { GroupHistoryBlocks } from '@/chat/groupHistoryBlocks';
-import { measureTurn, noteWindow, noteDelivery, noteResponse } from '@/utils/replyMetrics';
+import { measureTurn, noteDelivery, noteResponse } from '@/utils/replyMetrics';
 import { summarize } from '../scripts/chatStats';
 import { compactTool } from '@/chat/compactTools';
 import { MEMORY_TOOLS } from '@/memory/tools';
-import { SEARCH_TOOLS } from '@/tools/search';
 import { getImageTools } from '@/tools/imageGen';
 import { SessionQueue } from '@/chat/sessionQueue';
 import { generateGroupReply } from '@/chat/generateReply';
@@ -55,53 +53,18 @@ const pacing = { initiative: false, allowSticker: true };
   messages[1].isMentionMe = true;
   messages[6] = formatAssistantMessage('上一轮的答复');
   assert.deepEqual(compactGroupHistory(messages,[last]), messages.slice(1));
-  const full = [...MEMORY_TOOLS, ...SEARCH_TOOLS, ...getImageTools(true)];
+  const full = [...MEMORY_TOOLS, ...getImageTools(true)];
   const before = structuredClone(full);
   const compact = full.map(compactTool);
   const schema = (tools: typeof full) => JSON.stringify(tools, (key,v) => key === 'description' ? undefined : v);
   assert.deepEqual(full,before);
   assert.equal(schema(compact),schema(full));
-  assert.equal(compact.length,5);
+  assert.equal(compact.length,4);
   for (const [i,tool] of compact.entries()) assert.ok(JSON.stringify(tool).length < JSON.stringify(full[i]).length);
-  assert.match(compact.find(t=>t.name==='draw_image')!.description,/只请稍等/);
+  assert.match(compact.find(t=>t.name==='draw_image')!.description,/勿声称完成/);
   const other = { ...full[0], name: 'unrecognized' };
   assert.equal(compactTool(other),other);
   console.log('✓ 动态窗口保护提问、改口、引用、发图和先前问答，精简工具不改变参数约束');
-}
-{
-  const messages: FormattedMessage[] = Array.from({ length: 48 }, (_, i) => ({
-    role: 'user', userId: 1, message: String(i), isMentionMe: false,
-  }));
-  const blocks = new GroupHistoryBlocks();
-  const first = messages.slice(0, 20);
-  const next = messages.slice(3, 23);
-  assert.equal(blocks.select(1, first, true, 0), first);
-  assert.equal(blocks.select(2, next, true, 1), next);
-  assert.deepEqual(blocks.select(1, next, true, 1), messages.slice(0, 23));
-  assert.deepEqual(blocks.select(1, messages.slice(8, 28), true, 2), messages.slice(0, 28));
-  const rolled = messages.slice(9, 29);
-  assert.equal(blocks.select(1, rolled, true, 3), rolled);
-  assert.equal(first.length, 20);
-  assert.equal(next.length, 20);
-  for (const old of [{ imgUrl: 'image' }, { refImgUrl: 'image' }, { message: '长'.repeat(321) }]) {
-    blocks.select(3, [{ ...first[0], ...old }, ...first.slice(1)], true);
-    assert.equal(blocks.select(3, next, true), next);
-  }
-  const cloned = next.map((m) => ({ ...m }));
-  const gap = [next[0], ...next.slice(2)];
-  for (const input of [cloned, gap, messages.slice(21)]) {
-    blocks.select(4, first, true);
-    assert.equal(blocks.select(4, input, true), input);
-  }
-  blocks.select(5, first, true, 0);
-  assert.equal(blocks.select(5, next, true, 1800000), next);
-  blocks.select(6, first, true);
-  assert.equal(blocks.select(6, next, false), next);
-  assert.equal(blocks.select(6, next, true), next);
-  blocks.select(7, first, true);
-  blocks.clear();
-  assert.equal(blocks.select(7, next, true), next);
-  console.log('✓ 分块只延续同群连续窗口，跨块、超时、图片、长文本、断档、关闭或清理均回退');
 }
 {
   const logged: string[] = [];
@@ -109,15 +72,14 @@ const pacing = { initiative: false, allowSticker: true };
   try {
     await Promise.all([
       measureTurn('mention', async () => {
-        noteWindow(true, 3);
         noteResponse({ metrics: { samples: [
           { outcome: 'tool_use', input: 100, cached: 80, output: 20, reasoning: 8, args: 'sensitive' },
         ] } });
         await Promise.resolve();
         noteResponse({ metrics: { samples: [
-          { outcome: 'text', input: 200, cached: 0, output: 30, reasoning: 12 },
+          { outcome: 'text', input: 200, cached: 0, output: 30, reasoning: 12, searches: 2 },
         ] } });
-        noteDelivery('sensitive||[表情]', true);
+        noteDelivery('sensitive||[表情: 得意]', true);
       }),
       measureTurn('initiative', async () => {
         noteResponse({ metrics: { model: 'sensitive', samples: [{ outcome: 'allowed_skip', input: 0, cached: 0 }] } });
@@ -135,7 +97,9 @@ const pacing = { initiative: false, allowSticker: true };
   const stats = summarize(logged.map((s) => JSON.parse(s.slice('[ChatMetrics] '.length))));
   assert.deepEqual([stats.firstHits, stats.firstMeasured, stats.hits, stats.measured, stats.nonCached], [1, 1, 1, 2, 220]);
   assert.deepEqual([stats.input, stats.output, stats.reasoning, stats.expected, stats.partial, stats.complete], [300, 50, 20, 2, 1, 1]);
+  assert.deepEqual([stats.searches, stats.searchTurns, stats.searchRate], [2, 1, '33.3%']);
   assert.equal(stats.turnsWithoutMetrics, 1);
+  assert.deepEqual([stats.stickerRate, stats.avgChars], ['50.0%', 9]);
   console.log('✓ 真实请求按会话隔离，区分首轮、工具、沉默和部分发送，忽略未知缓存，统计不含正文');
 }
 const longText = '才不要呢 乃乃香可是随时都能当可靠前辈的人 才不当妹妹';
@@ -201,7 +165,7 @@ try {
   });
   assert.equal(fs.readFileSync(path.join(dir, '1_20261101.txt'), 'utf8'), '[0][被动][工具 1]hello\n [2]continuation\n');
   assert.equal(fs.readdirSync(dir).length, 8);
-  store.addPrivateChatMessage(1, formatAssistantMessage('收到||[表情]'));
+  store.addPrivateChatMessage(1, formatAssistantMessage('收到||[表情: 得意]'));
   assert.equal(store.canSendSticker('private', 1), false);
   assert.equal(store.canSendSticker('private', 2), true);
   assert.equal(store.canSendSticker('group', 1), true);
@@ -216,7 +180,35 @@ try {
   assert.equal(store.canSendSticker('group', 1), false);
   store.cleanChatConversations();
   assert.equal(store.canSendSticker('group', 1), true);
-  console.log('✓ 群聊逐条落盘、裁剪和清理不漏不重、UTC 跨日、续行与私聊隔离');
+
+  // 瞬时 EBUSY 期间后续消息进入同文件队列，解锁后按原顺序补写不丢不乱
+  const origAppend = fs.appendFileSync.bind(fs);
+  let lockLeft = 2;
+  const appendMock = mock.method(fs, 'appendFileSync', (...args: Parameters<typeof fs.appendFileSync>) => {
+    if (lockLeft > 0) {
+      lockLeft -= 1;
+      const err = new Error('EBUSY: resource busy or locked') as NodeJS.ErrnoException;
+      err.code = 'EBUSY';
+      throw err;
+    }
+    return origAppend(...args);
+  });
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    store.addGroupChatConversations(99, { role: 'user', userId: 1, isMentionMe: false, message: 'first', timestamp });
+    store.addGroupChatConversations(99, { role: 'user', userId: 2, isMentionMe: false, message: 'second', timestamp });
+    mock.timers.tick(50);
+    store.addGroupChatConversations(99, { role: 'user', userId: 3, isMentionMe: false, message: 'third', timestamp });
+    mock.timers.tick(150);
+    assert.equal(
+      fs.readFileSync(path.join(dir, '99_20261031.txt'), 'utf8'),
+      '[1]first\n[2]second\n[3]third\n',
+    );
+  } finally {
+    mock.timers.reset();
+    appendMock.mock.restore();
+  }
+  console.log('✓ 群聊逐条落盘、裁剪和清理不漏不重、UTC 跨日、续行、私聊隔离与 EBUSY 保序重试');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }
@@ -245,9 +237,10 @@ try {
   const history: FormattedMessage[] = [];
   mock.method(storage, 'getGroupChatConversations', () => history.slice(-20));
   mock.method(storage, 'addGroupChatConversations', (_id: number, msg: FormattedMessage) => history.push(msg));
-  const calls: { messages: string[], images: string[], canSkip?: boolean, reply: (text: string, replyProfile?: string) => void }[] = [];
-  mock.method(axios, 'post', (_url: string, body: { messages: FormattedMessage[], allowInitiativeSkip?: boolean }) => new Promise((resolve) => {
+  const calls: { sessionKey?: string, messages: string[], images: string[], canSkip?: boolean, reply: (text: string, replyProfile?: string) => void }[] = [];
+  mock.method(axios, 'post', (_url: string, body: { sessionKey?: string, messages: FormattedMessage[], allowInitiativeSkip?: boolean }) => new Promise((resolve) => {
     calls.push({
+      sessionKey: body.sessionKey,
       canSkip: body.allowInitiativeSkip,
       messages: body.messages.map((item) => item.message),
       images: body.messages.flatMap((item) => (item.imgUrl ? [item.imgUrl] : [])),
@@ -266,6 +259,7 @@ try {
   for (let i = 2; i < 25; i++) await handleGroupMessage(groupEvent(i, 2, false));
   await tick(850);
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].sessionKey, 'group:-100');
   assert.match(calls[0].messages[0], /【本轮提问】.*Q1\?/);
   assert.match(calls[0].messages.at(-3)!, /Q24\?/);
   assert.equal(calls[0].messages.filter((m) => m.includes('Q1?')).length, 1);
@@ -356,6 +350,7 @@ try {
   handlePrivateMessage(privateEvent(43));
   await tick();
   assert.equal(calls.length, privateStart + 1);
+  assert.equal(calls.at(-1)!.sessionKey, 'private:3');
   assert.match(calls.at(-1)!.messages.at(-1)!, /Q42/);
   calls.at(-1)!.reply('A42');
   await tick();
@@ -401,11 +396,28 @@ try {
   const withSticker = sendSegmentedReply('好的 || [表情: 得意]', async () => 1, pacing);
   await tick();
   await tick(4000);
-  assert.equal(await withSticker, '好的||[表情]');
+  assert.equal(await withSticker, '好的||[表情: 得意]');
   const failedSticker = sendSegmentedReply('好的 || [表情: 得意]', async (m) => (m === '好的' ? 1 : undefined), pacing);
   await tick();
   await tick(4000);
   assert.equal(await failedSticker, '好的');
+  // 原有发送方式同样保留名字，被随机丢弃的表情不记录。
+  for (const [roll, saved] of [[0.9, '好的||[表情: 观察]'], [0.1, '好的']] as const) {
+    const random = mock.method(Math, 'random', () => roll);
+    const plain = sendSegmentedReply('好的||[表情: 观察]', async () => 1);
+    await tick();
+    await tick(4000);
+    assert.equal(await plain, saved);
+    random.mock.restore();
+  }
+  for (const mode of [pacing, undefined]) {
+    const bodies: string[] = [];
+    const literal = sendSegmentedReply('好的 || [表情]', async (m) => bodies.push(m), mode);
+    await tick();
+    await tick(4000);
+    assert.equal(await literal, '好的');
+    assert.deepEqual(bodies, ['好的']);
+  }
   console.log('✓ 群聊和私聊按标记自动分句，不多调模型，表情只记录成功回执');
 
   const partial = sendSegmentedReply('one||two||three', async (m) => (m === 'one' ? 0 : undefined));
@@ -421,17 +433,27 @@ try {
   const tool = { name: 'recall_chat', input_schema: {}, description: 'test' };
   const use = { stopReason: 'tool_use', toolUse: [{ name: tool.name, id: 'a', input: {} }] };
   let executions = 0;
-  mock.method(axios, 'post', async (_url: string, _body: object, options: { timeout: number }) => {
+  let searchCounted = 0;
+  mock.method(axios, 'post', async (_url: string, body: { enableSearch?: boolean }, options: { timeout: number }) => {
     timeouts.push(options.timeout);
-    if (timeouts.length === 1) mock.timers.tick(80000);
-    return { data: timeouts.length === 2 ? { text: 'answer', replyProfile: 'smart' } : use };
+    if (timeouts.length === 1) {
+      assert.equal(body.enableSearch, true);
+      mock.timers.tick(80000);
+    } else {
+      assert.equal(body.enableSearch, undefined);
+    }
+    return { data: timeouts.length === 2 ? { text: 'answer', replyProfile: 'smart', searches: 1 } : use };
   });
   const run = async () => { executions += 1; return 'ok'; };
-  assert.deepEqual(await getLLMReplyWithTools([quoted], undefined, [tool], run, 1), { text: 'answer', replyProfile: 'smart' });
+  assert.deepEqual(await getLLMReplyWithTools([quoted], undefined, [tool], run, 1, false, undefined, {
+    enableSearch: true,
+    onSearchUsed: (n) => { searchCounted += n; },
+  }), { text: 'answer', replyProfile: 'smart' });
   assert.deepEqual(timeouts, [100000, 40000]);
+  assert.equal(searchCounted, 1);
   assert.equal(await getLLMReplyWithTools([quoted], undefined, [tool], run, 0), null);
   assert.equal(executions, 1);
-  console.log('✓ 工具轮共享生成预算，禁用工具时拒绝上游意外调用');
+  console.log('✓ 工具轮共享生成预算，透传 enableSearch 与搜索计数，禁用工具时拒绝上游意外调用');
 
   const recent = new RecentExchanges();
   const question = { role: 'user' as const, userId: 1, isMentionMe: true, message: '[甲]提到我说：买什么键盘？' };

@@ -31,11 +31,10 @@
 yarn install
 ```
 
-复制 `config_demo.json` 为 `config.json`，填这三个：
+复制 `config_demo.json` 为 `config.json`，填这两个：
 
 - `wsConfig` —— OneBot 正向 WS 的 host / port
 - `botConfig.nonokaService` —— Nonoka 服务地址与 apiKey
-- `botConfig.apiKeys.imageGen` —— 生图服务的上游地址与密钥
 
 然后：
 
@@ -60,7 +59,7 @@ yarn dev
         │                              │
         ▼                              ▼
  src/service/*（HTTP 封装）     src/memory/* + src/tools/*
- LLM / 生图 / 搜网 / TTS        SQLite 记忆库（FTS5 + 向量）/ 身份消解 / 工具集
+ LLM / 生图 / TTS               SQLite 记忆库（FTS5 + 向量）/ 身份消解 / 工具与限额
 ```
 
 ```
@@ -69,8 +68,8 @@ src/config.ts       全局配置加载、校验、热更新与原子落盘（单
 src/bot/            OneBot 正向 WS 与精简收发 API（sendGroupMsg / sendPrivateMsg / getMessageFromId）
 src/chat/           AI 回复核心编排：群聊/私聊处理、防抖与会话队列、主动插话、格式化、分段发送、会话缓存与群档案
 src/memory/         SQLite 记忆系统（ingest / segment / extract / store / vector / retrieve / consolidate）与身份消解（identity/）
-src/tools/          非记忆类 LLM 工具：画图（imageGen.ts）、联网搜索（search.ts）
-src/service/        外部 HTTP 服务封装：LLM、生图、搜网、TTS
+src/tools/          非记忆类工具与配额：画图（imageGen.ts）、联网搜索配额（search.ts）
+src/service/        外部 HTTP 服务封装：LLM、生图、TTS
 src/tasks/          定时调度器（scheduler.ts）与定时任务：会话缓存清理、记忆巩固
 src/panel/          单页 Web 管理面板（page.html + /api/config + /api/status + /api/chat/clean + /api/memory/*）
 src/types/          TypeScript 类型定义
@@ -149,20 +148,21 @@ yarn test                 # 关键用例：记忆（test/memory.ts）+ 回复（
 
 #### 聊天统计
 
-通过 `npm run chat:stats` 汇总当前日志。也可用 `npm run chat:stats -- logs/out.log 其他日志.gz` 读取指定的非重叠日志。统计按点名、主动插话、私聊分组，`extended` 表示本轮实际补入旧消息，`base` 表示已开启但本轮无需补入，`off` 表示关闭。
+通过 `npm run chat:stats` 汇总当前日志。也可用 `npm run chat:stats -- logs/out.log 其他日志.gz` 读取指定的非重叠日志。统计按点名、主动插话、私聊分组。
 
 每轮只记录计数、结果和耗时，不包含聊天内容或用户标识。`firstHits / firstMeasured` 只看首轮首个请求，`hits / measured` 包括工具续轮和重试。覆盖率按可计量输入加权，缺失读数不计作零命中。思考已包含在输出中。完整发送率扣除主动沉默和取消，部分发送单列。回复长度和表情比例仅供观察，语气与接话质量仍需人工判断。
 
 #### 会话行为
+
+群聊和私聊请求会附带各自的 `sessionKey`（`group:<群号>` / `private:<QQ号>`），由服务端按会话隔离维护上下文缓存。
 
 启用智能分句的群聊和私聊在发送前用[本地分句](src/chat/smartBubbles.ts)收拢断开的短句，保留改口和转折。闲聊单条超过 20 字才尝试补分。通过本轮点名或私聊正文识别到求助时，单条超过 32 字才在步骤或明显停顿处尝试补分。两者都最多发 3 条正文，找不到合适断点时保留原句。主动插话只发一条正文。语音沿用原合成流程，整轮回退到文字时使用相同分句规则。其他回复沿用原有发送方式。
 
 闲聊时可以在正文后追加一张表情，主动插话与识别出的求助只发正文。成功发送表情后，当前会话接下来的两次回复只发正文。按回复回执计数，不受群友刷屏影响。清理会话会重置冷却。分句和表情控制均不调用模型。
 
 - 每个群和每个私聊用户各有独立的[会话队列](src/chat/sessionQueue.ts)。同一会话串行处理，新触发在上一轮结束后继续，每批最多 20 条。不同会话可以并行。
-- `botConfig.aiReply.behavior` 中除分块窗口外的开关默认关闭，可逐项回退。群聊默认等待 3.5 秒，私聊逐条处理。私聊历史只在内存保存。
+- `botConfig.aiReply.behavior` 中的开关默认关闭，可逐项回退。群聊默认等待 3.5 秒，私聊逐条处理。私聊历史只在内存保存。
 - `compactContext` 仅影响客户端组装的群聊请求，适用于该客户端使用的全部聊天模型。普通群聊保留最近 10 条，并向前保留提问铺垫、上一轮问答、提问者上一句以及之后的改口。短句、明显追问、引用、图片和多人同时提问保留原窗口。原始聊天存储、群描述、私聊和记忆检索均不裁剪。
-- `blockContext` 默认开启，设为 `false` 可恢复逐条移动的群聊窗口。只有同群相邻请求的消息对象连续重叠时才沿用旧起点，最多向前补 8 条、合计 320 个字符。超限、间隔达到 30 分钟、需补回窗口外提问或稍早问答、补入部分带图片地址时沿用本轮原窗口。不会删除本轮消息或改变工具、档案、触发和私聊逻辑。分块可能增加输入量，实际收益看服务商回传的缓存读取。清理会话时清除分块记录。
 - 精简时，普通对话中本轮发言者优先保留原前 2 条印象，其他完整档案优先保留原前 1 条。别名、关系、原窗口中确认或置顶的条目照常保留。识别到身份、关系等档案提问时恢复原档案额度。仅缩短记忆、搜索、绘图工具的说明，工具可用性、参数结构、执行权限和调用轮数保持不变。
   - `markTargets` 在原始时间顺序中标记本轮提问。已挤出 20 条窗口的提问补在前面，保留最近的改口和取消。引用图片随提问传入。
   - `dynamicDebounce` 让群聊按标点等待 850 或 1500 毫秒，连续触发最多防抖 3.5 秒。
@@ -176,7 +176,7 @@ yarn test                 # 关键用例：记忆（test/memory.ts）+ 回复（
 ### 格式化与发送
 
 - [format.ts](src/chat/format.ts)：CQ 码 → LLM 可读文本（表情/视频/卡片 JSON 翻译）、@ 提及与 bot 别名识别、按尺寸和子类型区分"真实照片"和"表情包"。
-- [replySender.ts](src/chat/replySender.ts)：按 `||` 切分成多个气泡，等待每段的 OneBot 回执，失败时停止，只把已确认部分记入会话。
+- [replySender.ts](src/chat/replySender.ts)：按 `||` 切分成多个气泡，等待每段的 OneBot 回执，失败时停止，只把已确认部分记入会话。发出的表情记为 `[表情: 关键词]`，不保存本地路径。
 - [stickerMap.ts](src/chat/stickerMap.ts)：把模型输出的 `[表情: 关键词]` 替换成本地表情包 CQ 码，概率丢弃以显得更自然。
 - [storage/groupProfile.ts](src/chat/storage/groupProfile.ts)：`data/memory/group/{groupId}.json` 存 `chanceScale`（插话概率倍率）和 `profileText`（群人设），mtime/size 变化即失效缓存，面板改完立即生效。
 
@@ -221,7 +221,7 @@ yarn test                 # 关键用例：记忆（test/memory.ts）+ 回复（
 独立的裸 `http.Server`（默认 `127.0.0.1:9616`，环境变量 `ADMIN_HOST`/`ADMIN_PORT`/`ADMIN_TOKEN` 可覆盖），无前端构建依赖，单页 HTML 位于 [page.html](src/panel/page.html)；`?token=` 或 `x-admin-token` 头鉴权，绑定非本地地址时若未显式设置 `ADMIN_TOKEN` 直接拒绝启动。
 
 - `GET /`：合并后的单页管理界面（`/memory` 自动 302 跳转至对应区块兼容旧书签）。
-- `routes/config.ts`：`GET /api/status` 返回 WS 连接状态；`GET/POST /api/config` 热更新 AI 回复配置（显式拒绝暴露/修改 `wsConfig`/`nonokaService`/`apiKeys`）；`POST /api/chat/clean` 手动清理内存短期会话缓存。
+- `routes/config.ts`：`GET /api/status` 返回 WS 连接状态；`GET/POST /api/config` 热更新 AI 回复配置（显式拒绝暴露/修改 `wsConfig`/`nonokaService`）；`POST /api/chat/clean` 手动清理内存短期会话缓存。
 - `routes/memory.ts`：`/api/memory/*` 维护群档案、人物记忆（含原话证据溯源）、记忆黑名单与巩固运行记录；所有配置写入统一经 [src/config.ts](src/config.ts) 原子落盘，所有记忆写入经 `MemoryStore` 保持 FTS/向量同步。
 
 </details>
