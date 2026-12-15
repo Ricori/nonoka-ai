@@ -1,4 +1,5 @@
 import type { FormattedMessage } from '@/types/message';
+import { stripSpeakerPrefix } from '@/memory/segment';
 import groupProfileStorage from './storage/groupProfile';
 
 /** 被 @ 后提升插话概率的时间窗口 */
@@ -6,7 +7,7 @@ const RECENT_AT_WINDOW = 100 * 1000;
 /** 主动插话概率的衰减周期 */
 const DECAY_PERIOD = 25 * 1000;
 /** 基础插话概率 */
-const BASE_CHANCE = 0.015;
+const BASE_CHANCE = 0.0125;
 /** 近期被 @ 时的插话概率 */
 const RECENT_AT_CHANCE = 0.12;
 
@@ -24,24 +25,28 @@ const W_REPLY_OTHER = -0.16;
 
 const PLACEHOLDER_ONLY_RE = /^(?:\s*(?:\[表情\]|\[图片\]|\[视频\]|\[语音\]|\[CQ:image[^\]]*\]))+\s*$/;
 const REPLY_OTHER_RE = /^\[[^\]]*\]回复了(?!我的消息)/;
+const SHARE_OR_CQ_RE = /^(?:\[CQ:|分享了(?:文章|音乐|视频|链接|卡片))/;
 
-/** 获取消息相关性附加概率 */
-function getAdditionalChance(text: string): number {
+// 第一梯队：甜品/文学部/算术/东京等强人设锚点；第二梯队：干饭/校园/生病劳累/二次元轻共鸣
+const CORE_KEYWORDS_RE = /布丁|奶茶|甜品|甜点|蛋糕|抹茶|焦糖|冰淇淋|冰激凌|甜甜圈|可丽饼|点心|下午茶|便利店|写作|写文|小说|文学部|投稿|稿子|轻小说|数学|算术|(?<!不)算数|口算|心算|算错了|东京|涩谷|秋叶原|新宿/;
+const DAILY_KEYWORDS_RE = /可爱|(?<!不)甜|饿了|好饿|吃啥|吃什么|宵夜|拉面|做饭|下厨|外卖|考试|期末|期中|补考|挂科|作业|早八|复习|备考|社团|部活|发烧|(?<!不)感冒|头疼|头痛|肚子疼|胃疼|难过|委屈|好累|累死了|失眠|睡不着|通宵|想哭|看哭|新番|番剧|漫展|谷子|抽卡|歪了|十连/;
+
+/** 仅按正文计算人设关键词附加概率，过滤昵称、引文、分享卡片、长文刷屏和复读 */
+function getAdditionalChance(history: FormattedMessage[]): number {
+  const last = history.at(-1);
+  if (!last || last.role !== 'user') return 0;
+  const body = stripSpeakerPrefix(last.message).trim();
+  if (!body || body.length > 120 || SHARE_OR_CQ_RE.test(body) || PLACEHOLDER_ONLY_RE.test(body)) return 0;
+
+  // 最近 5 条用户消息里刚说过完全一样的正文，视为复读，不再叠加关键词加成
+  const repeated = history.slice(-6, -1)
+    .some((m) => m.role === 'user' && stripSpeakerPrefix(m.message).trim() === body);
+  if (repeated) return 0;
+
   let score = 0;
-  // 核心人设词第一梯队
-  const coreInterests = /写作|小说|文学部|投稿|稿子|可爱|数学|算数/;
-  if (coreInterests.test(text)) score += 0.3;
-  // 核心人设词第二梯队
-  const emotionKeywords = /甜|社团|前辈|学长|帮忙|拜托|考试|成绩|哭|难过|孤独|一个人|家人|父母/;
-  if (emotionKeywords.test(text)) score += 0.2;
-  return Math.min(score, 0.7);
-}
-
-/** 去掉 `[昵称]说：` / `[昵称]回复了X的消息(...)，说：` 前缀，取正文 */
-function getBody(text: string): string {
-  const mark = REPLY_OTHER_RE.test(text) || text.includes('回复了我的消息') ? '，说：' : '说：';
-  const i = text.indexOf(mark);
-  return i >= 0 ? text.slice(i + mark.length) : text;
+  if (CORE_KEYWORDS_RE.test(body)) score += 0.28;
+  if (DAILY_KEYWORDS_RE.test(body)) score += 0.18;
+  return Math.min(score, 0.4);
 }
 
 /**
@@ -54,7 +59,7 @@ export function scoreMoment(history: FormattedMessage[]): number {
   if (!last) return 0;
   const mentionShare = recent.filter((m) => m.role === 'user' && m.isMentionMe).length / recent.length;
   return W_MENTION_SHARE * mentionShare
-    + (PLACEHOLDER_ONLY_RE.test(getBody(last.message)) ? W_PLACEHOLDER_ONLY : 0)
+    + (PLACEHOLDER_ONLY_RE.test(stripSpeakerPrefix(last.message)) ? W_PLACEHOLDER_ONLY : 0)
     + (REPLY_OTHER_RE.test(last.message) ? W_REPLY_OTHER : 0);
 }
 
@@ -91,19 +96,21 @@ export class GroupReplyTrigger {
   }
 
   /** 基础插话概率：只决定预算多少，不决定花在哪条消息上 */
-  private getBaseChance(groupId: number, text: string, now: number): number {
-    const lastAt = this.lastAtTime.get(groupId) || 0;
-    const lastInitiative = this.lastInitiativeTime.get(groupId) || 0;
+  private getBaseChance(groupId: number, history: FormattedMessage[], now: number): number {
+    const lastAt = this.lastAtTime.get(groupId);
+    const lastInitiative = this.lastInitiativeTime.get(groupId);
 
     // 被提到后一段时间内插话概率增大
-    const isRecentlyAt = now - lastAt < RECENT_AT_WINDOW;
-    let triggerChance = (isRecentlyAt ? RECENT_AT_CHANCE : BASE_CHANCE) + getAdditionalChance(text);
+    const isRecentlyAt = lastAt !== undefined && now - lastAt < RECENT_AT_WINDOW;
+    let base = isRecentlyAt ? RECENT_AT_CHANCE : BASE_CHANCE;
 
-    // 如果上次是主动插话且一个衰减周期内没被提到，则开始按周期衰减，最低回落到基础概率
-    if (lastInitiative > lastAt && now - lastAt >= DECAY_PERIOD) {
-      const decayPeriods = Math.floor((now - lastAt) / DECAY_PERIOD);
-      triggerChance = Math.max(BASE_CHANCE, triggerChance * (0.5 ** decayPeriods));
+    // 主动插话后未再被提到，仅衰减 @ 热度，不吞掉当条消息的关键词加成
+    if (isRecentlyAt && lastInitiative !== undefined && lastInitiative > lastAt && now - lastInitiative >= DECAY_PERIOD) {
+      const decayPeriods = Math.floor((now - lastInitiative) / DECAY_PERIOD);
+      base = Math.max(BASE_CHANCE, base * (0.5 ** decayPeriods));
     }
+
+    const triggerChance = base + getAdditionalChance(history);
 
     // 分群缩放：各群活跃度与对 bot 的接受度差别很大，用群档案里的系数整体调节
     const { chanceScale } = groupProfileStorage.getProfile(groupId);
@@ -119,7 +126,7 @@ export class GroupReplyTrigger {
 
   /** 计算本条消息的插话概率并记入预算窗口（不掷骰） */
   evaluate(groupId: number, history: FormattedMessage[], now = Date.now()): InitiativeChance {
-    const baseChance = this.getBaseChance(groupId, history.at(-1)?.message ?? '', now);
+    const baseChance = this.getBaseChance(groupId, history, now);
     const window = this.windows.get(groupId) ?? [];
     const hits = this.hits.get(groupId) ?? [];
     this.windows.set(groupId, window);
@@ -134,8 +141,10 @@ export class GroupReplyTrigger {
     const expected = window.reduce((sum, e) => sum + e.baseChance, 0);
     if (expected <= 0) return { baseChance, chance: 0 };
     const norm = window.reduce((sum, e) => sum + e.baseChance * e.boost, 0) / expected;
-    // 反馈只收紧不放宽：实际插话已超过预算就压低
-    const feedback = Math.min(1, Math.max(0, 1 + (expected - hits.length) / Math.max(1, expected)));
+    // 反馈只收紧不放宽：超预算时压低，冷清时段至少留 1 次正常命中余量
+    const budget = Math.max(1, expected);
+    const rawFeedback = 1 + (budget - hits.length) / budget;
+    const feedback = rawFeedback <= 1e-9 ? 0 : Math.min(1, rawFeedback);
     return { baseChance, chance: Math.min(1, (baseChance * boost * feedback) / norm) };
   }
 

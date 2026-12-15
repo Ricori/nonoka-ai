@@ -38,7 +38,42 @@ const user = (message: string, isMentionMe = false): FormattedMessage => ({
     if (last > 0) t.recordHit(-2, i * 1000);
   }
   assert.equal(last, 0);
-  console.log('✓ 插话门控：预算守恒、概率挪向群友找 bot 的时刻、bot 自说自话不加分、超预算后压到 0');
+
+  // 主动插话后无人 @ 时，关键词加成不被衰减清零；@ 热度仍正常衰减
+  const kwMsg = [...plain.slice(1), user('[甲]说：想吃便利店布丁')];
+  t.recordHit(-3, 1_000_000);
+  const kwAfterInit = t.evaluate(-3, kwMsg, 2_000_000);
+  assert.ok(kwAfterInit.baseChance >= 0.25, `关键词加成被误衰减: ${kwAfterInit.baseChance}`);
+
+  // 昵称、引文、分享卡片、否定表达、复读机不触发关键词加成
+  for (const noise of [
+    [user('[嘿嘿，我的女儿可爱吧！]说：今天天气不错')],
+    [user('[甲]回复了乙的消息(好可爱的小狗)，说：确实')],
+    [user('[甲]说：分享了文章《奶茶测评》')],
+    [user('[甲]说：我对啤酒味很不感冒，这局也不算数')],
+    [user('[甲]说：就喜欢甜的'), user('[乙]说：就喜欢甜的')],
+  ]) {
+    const r = t.evaluate(-6, noise, 2_000_000);
+    assert.ok(r.baseChance <= 0.02, `噪音消息误触发关键词加成: ${noise.at(-1)?.message} -> ${r.baseChance}`);
+  }
+
+  t.noteMention(-4, 1_000_000);
+  const hotBefore = t.evaluate(-4, plain, 1_010_000).baseChance;
+  t.recordHit(-4, 1_010_000);
+  const hotDecayed = t.evaluate(-4, plain, 1_040_000).baseChance;
+  assert.ok(hotDecayed < hotBefore, `@ 热度未衰减: ${hotBefore} -> ${hotDecayed}`);
+
+  // 冷清时段 1 次正常命中不立刻压低概率，连中 2 次仍会刹停
+  const quiet = [user('[甲]说：午安')];
+  const q1 = t.evaluate(-5, quiet, 1_000_000);
+  t.recordHit(-5, 1_000_000);
+  const q2 = t.evaluate(-5, quiet, 1_010_000);
+  assert.ok(Math.abs(q2.chance - q1.chance) < 1e-6, `冷清时段首击被过度压低: ${q1.chance} -> ${q2.chance}`);
+  t.recordHit(-5, 1_010_000);
+  const q3 = t.evaluate(-5, quiet, 1_020_000);
+  assert.equal(q3.chance, 0);
+
+  console.log('✓ 插话门控：预算守恒、概率挪向群友找 bot 的时刻、bot 自说自话不加分、超预算后压到 0、关键词防误触发且不被误衰减');
 }
 
 // -------- 认人 --------
