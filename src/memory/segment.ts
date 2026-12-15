@@ -103,7 +103,8 @@ const USELESS_WORDS = new Set([
   '记得', '知道', '觉得', '感觉', '时候', '这样', '那样', '现在', '今天', '明天', '昨天',
   '一样', '真的', '其实', '而且', '虽然', '如果', '为什', '怎样',
   '是不是', '有没有', '什么', '为什么', '怎么', '怎么办', '可以', '这个', '那个', '东西', '事情',
-  '上次', '最近', '哪里', '一个', '多少', '什么时候',
+  '上次', '最近', '哪里', '哪家', '一个', '多少', '什么时候',
+  '聊过', '说过', '提过', '问过', '群里', '大家', '有人', '群',
 ]);
 
 const BOT_ALIASES = new Set(BOT_NAME_ALIASES.map((a) => a.toLowerCase()));
@@ -148,7 +149,7 @@ function singleCharTerms(body: string, taken: Set<string>, weight: number): Weig
   const found = new Map<string, number>();
   for (const word of getJieba().cut(body)) {
     const score = table.get(word) ?? 0;
-    if (CJK_CHAR_RE.test(word) && TOKEN_RE.test(word) && !taken.has(word) && score >= SINGLE_CHAR_MIN_IDF) {
+    if (CJK_CHAR_RE.test(word) && TOKEN_RE.test(word) && !taken.has(word) && !USELESS_WORDS.has(word) && score >= SINGLE_CHAR_MIN_IDF) {
       found.set(word, score);
     }
   }

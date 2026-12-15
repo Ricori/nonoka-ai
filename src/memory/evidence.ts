@@ -4,7 +4,7 @@ import { windowLineScore } from './relevance';
 
 export type EvidenceCandidate = RerankCandidate;
 /** 能送去核验的记录：只要 id 和原文，来源信息另由 sourceOf 提供 */
-export interface Evidenceable { id: number; text: string }
+export interface Evidenceable { id: number; text: string; context?: string[] }
 export interface EvidenceDecision {
   id: number;
   status: 'supported' | 'background';
@@ -105,16 +105,20 @@ export async function assessEvidence<T extends Evidenceable>(
   };
 }
 
+function formatContext(context?: string[]): string {
+  return context?.length ? `\n上下文：${context.join(' / ')}` : '';
+}
+
 /** 核验过的只给引文，引文可能在原文 120 字之后，不能截断 */
 export function formatEvidence<T extends Evidenceable>(result: EvidenceResult<T>, label: (hit: T) => string): string {
   if (result.status === 'unavailable') return '证据检查暂时不可用。这次无法确认答案，请说明查询未完成，不得声称事实不存在或补造细节。';
   if (result.status === 'none') return '没有找到支持本次问题的证据。请说明没有查到，不能据此推断事实不存在。';
   if (result.status === 'unverified') {
-    return `证据检查暂时不可用，以下是未经核验的检索结果，可能与问题无关。只能引用原文明确写出的内容，对不上就说没查到，不得补造细节。\n${
-      result.hits.map((h) => `[记录${h.id}] ${label(h)}\n原文：${h.text.length > MAX_UNVERIFIED_CHARS ? `${h.text.slice(0, MAX_UNVERIFIED_CHARS)}…` : h.text}`).join('\n')}`;
+    return `证据检查暂时不可用，以下是未经核验的检索结果，可能与问题无关。只能引用原文明确写出的内容，不要输出记录编号，对不上就说没查到，不得补造细节。\n${
+      result.hits.map((h) => `[记录${h.id}] ${label(h)}\n原文：${h.text.length > MAX_UNVERIFIED_CHARS ? `${h.text.slice(0, MAX_UNVERIFIED_CHARS)}…` : h.text}${formatContext(h.context)}`).join('\n')}`;
   }
   const header = result.status === 'supported'
-    ? '以下原文被判定为支持或背景。仅依据明确支持的原文作答，引用证据编号，保留说话人、否定、时间和条件。'
-    : '仅找到相关背景，没有所问答案。请明确说明缺失信息，不得从背景推断数字、姓名、链接或其他细节。';
-  return `${header}\n${result.hits.map((h) => `[证据${h.id}][${h.evidence?.status === 'supported' ? '支持' : '仅背景'}] ${label(h)}\n原文：${h.evidence?.quote ?? h.text}`).join('\n')}`;
+    ? '以下原文被判定为支持或背景。仅依据明确支持的原文作答，用自然口吻转述、不要输出证据编号，保留说话人、否定、时间和条件；上下文仅帮助理解指代与前后呼应，不可把邻居的话归给命中者。'
+    : '仅找到相关背景，没有所问答案。请明确说明缺失信息、不要输出证据编号，不得从背景推断数字、姓名、链接或其他细节。';
+  return `${header}\n${result.hits.map((h) => `[证据${h.id}][${h.evidence?.status === 'supported' ? '支持' : '仅背景'}] ${label(h)}\n原文：${h.evidence?.quote ?? h.text}${formatContext(h.context)}`).join('\n')}`;
 }

@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Statement } from 'better-sqlite3';
 import { printError, printLog } from '@/utils/print';
-import { CHAT_BACKUP_DIR } from './backup';
+import { backupDateKey, CHAT_BACKUP_DIR } from './backup';
 import {
   getMemoryDb, getMeta, setMeta, type MemoryDatabase,
 } from './db';
@@ -295,6 +295,38 @@ export function ingestChatBackups(
   });
 
   return stats;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 只增量导入某群今昨两天的备份，消除 recall_chat 在定时巩固间的延迟盲区 */
+export function ingestRecentForGroup(
+  groupId: number,
+  db: MemoryDatabase = getMemoryDb(),
+  now = Date.now(),
+): number {
+  const since = historySince();
+  const days = [...new Set([
+    Number(backupDateKey(new Date(now - DAY_MS))),
+    Number(backupDateKey(new Date(now))),
+  ])].filter((day) => day >= since);
+
+  const insertLine = db.prepare(
+    'INSERT OR IGNORE INTO chat_line (group_id, user_id, date_key, seq, nick, text) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const insertFts = db.prepare('INSERT INTO chat_fts (rowid, seg) VALUES (?, ?)');
+
+  let written = 0;
+  days.forEach((dateKey) => {
+    const file = `${groupId}_${dateKey}.txt`;
+    if (!fs.existsSync(path.join(CHAT_BACKUP_DIR, file))) return;
+    try {
+      written += ingestFile(db, insertLine, insertFts, file, groupId, dateKey);
+    } catch (e) {
+      printError(`[Ingest] 实时导入 ${file} 失败: ${e}`);
+    }
+  });
+  return written;
 }
 
 /** 启动时的全量导入，同步跑完再进主流程。失败不致命，检索空转而已 */

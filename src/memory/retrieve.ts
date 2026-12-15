@@ -160,6 +160,21 @@ export function buildTermQueries(query: string, keywords: string[] = []): TermQu
   return queries.map((q) => ({ ...q, weight: q.weight / total }));
 }
 
+/** 多词查询补 AND 共现路：防止高频词单路 Top30 漏掉同时命中多个核心词的记录 */
+export function buildJointChatQueries(query: string): TermQuery[] {
+  const phrases = [...new Set(
+    weightedTerms(query)
+      .map(({ term }) => phrase(term))
+      .filter((m): m is string => m !== null),
+  )];
+  if (phrases.length < 2) return [];
+  const joint: TermQuery[] = [{ match: `${phrases[0]} AND ${phrases[1]}`, weight: 0.5 }];
+  if (phrases.length >= 3) {
+    joint.push({ match: `${phrases[0]} AND ${phrases[1]} AND ${phrases[2]}`, weight: 0.5 });
+  }
+  return joint;
+}
+
 /** /llm/embed 挂掉时不要每次回复都去撞一次，连错几次就歇一会，期间只走字面检索 */
 const EMBED_FAIL_LIMIT = 3;
 const EMBED_COOLDOWN = 10 * 60 * 1000;
@@ -243,7 +258,8 @@ function literalChatLists(
     ORDER BY bm25(chat_fts) LIMIT ?
   `);
 
-  return buildTermQueries(query, keywords).flatMap(({ match, weight }) => {
+  const termQueries = [...buildTermQueries(query, keywords), ...buildJointChatQueries(query)];
+  return termQueries.flatMap(({ match, weight }) => {
     try {
       // bm25() 返回负值，升序即相关性降序。bot 自己的发言不算旧账
       const rows = stmt.all(match, groupId, since, ...(speakerIds ?? []), CANDIDATE_LIMIT) as { id: number }[];
@@ -352,15 +368,27 @@ function fetchChatLines(db: MemoryDatabase, ids: number[]) {
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/** 向前后各多扫几行以跳过纯表情/水话，保留前 2 条 + 后 1 条有效邻居 */
+const NEIGHBOR_SCAN = 5;
+const NEIGHBOR_BEFORE = 2;
+const NEIGHBOR_AFTER = 1;
+
+function formatNeighbor(row: { text: string, user_id: number }, prefix: string): string {
+  const speaker = row.user_id === 0 ? '[乃乃香] ' : '';
+  return `${prefix}${speaker}${row.text.slice(0, 120)}`;
+}
+
 function adjacentContext(db: MemoryDatabase, groupId: number, row: { id: number, date_key: number }): string[] {
-  return ['<', '>'].flatMap((operator) => {
-    const neighbor = db.prepare(`SELECT text, user_id FROM chat_line
-      WHERE group_id = ? AND date_key = ? AND id ${operator} ?
-      ORDER BY id ${operator === '<' ? 'DESC' : 'ASC'} LIMIT 1`)
-      .get(groupId, row.date_key, row.id) as { text: string, user_id: number } | undefined;
-    if (!neighbor || !hasContent(neighbor.text)) return [];
-    return [`${neighbor.user_id === 0 ? '[机器人] ' : ''}${neighbor.text.slice(0, 120)}`];
-  });
+  const fetch = (operator: '<' | '>', limit: number) => (db.prepare(`SELECT text, user_id FROM chat_line
+    WHERE group_id = ? AND date_key = ? AND id ${operator} ?
+    ORDER BY id ${operator === '<' ? 'DESC' : 'ASC'} LIMIT ?`)
+    .all(groupId, row.date_key, row.id, NEIGHBOR_SCAN) as { text: string, user_id: number }[])
+    .filter((n) => hasContent(n.text))
+    .slice(0, limit);
+
+  const before = fetch('<', NEIGHBOR_BEFORE).reverse().map((n) => formatNeighbor(n, '前文：'));
+  const after = fetch('>', NEIGHBOR_AFTER).map((n) => formatNeighbor(n, '后文：'));
+  return [...before, ...after];
 }
 
 export function isOverviewQuery(query: string): boolean {
@@ -463,7 +491,8 @@ function literalMemoryLists(db: MemoryDatabase, groupId: number, query: string, 
     ORDER BY bm25(memory_fts) LIMIT ?
   `);
 
-  return buildTermQueries(query, keywords).flatMap(({ match, weight }) => {
+  const termQueries = [...buildTermQueries(query, keywords), ...buildJointChatQueries(query)];
+  return termQueries.flatMap(({ match, weight }) => {
     try {
       const rows = stmt.all(match, ...params, CANDIDATE_LIMIT) as { id: number }[];
       return rows.length > 0 ? [{ ids: rows.map((r) => r.id), weight }] : [];

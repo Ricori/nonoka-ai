@@ -14,6 +14,15 @@ import { backupDateKey } from './backup';
 /** 送给重排的主体/范围描述，服务端上限 160 字 */
 const META_CHARS = 160;
 
+/** 服务端重排最多收 2 条上下文，优先取紧邻的前文与后文各 1 条 */
+function rerankContext(context?: string[]): string[] | undefined {
+  if (!context?.length) return undefined;
+  const lastBefore = [...context].reverse().find((s) => s.startsWith('前文：'));
+  const firstAfter = context.find((s) => s.startsWith('后文：'));
+  const picked = [lastBefore, firstAfter].filter((s): s is string => !!s);
+  return (picked.length ? picked : context.slice(0, 2)).map((s) => s.slice(0, META_CHARS));
+}
+
 /**
  * 候选交给重排核验：重排失败退回本地检索的前几条（标为未核验）；
  * 等模型期间记录可能被删改，只返回仍然有效的
@@ -63,7 +72,7 @@ export async function recallChatEvidence(
       kind: 'chat',
       subject: `${hit.nick ?? '群友'} (${hit.userId})`.slice(0, META_CHARS),
       date: String(hit.dateKey),
-      context: hit.context?.slice(0, 2).map((s) => s.slice(0, META_CHARS)),
+      context: rerankContext(hit.context),
     }),
     () => recallChat(groupId, { ...base, limit }, db),
     (hit) => {

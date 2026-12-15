@@ -1,5 +1,7 @@
 import { printLog } from '@/utils/print';
 import type { ToolDef } from '@/service/llm';
+import { getMemoryDb, type MemoryDatabase } from './db';
+import { ingestRecentForGroup } from './ingest';
 import aliasIndex from './identity/aliasIndex';
 import { recallChatEvidence, recallMemoryEvidence } from './recallEvidence';
 import { formatEvidence } from './evidence';
@@ -65,6 +67,30 @@ function resolveName(groupId: number, name: string): number[] {
   return aliasIndex.resolve(groupId, name, true);
 }
 
+/** 撞名时列出候选群内昵称，让模型下一轮可直接指定 */
+export function formatAmbiguousName(
+  groupId: number,
+  userIds: number[],
+  suffix = '',
+  db: MemoryDatabase = getMemoryDb(),
+): string {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const latestNick = db.prepare(
+    "SELECT nick FROM chat_line WHERE group_id = ? AND user_id = ? AND nick IS NOT NULL AND nick != '' ORDER BY id DESC LIMIT 1",
+  );
+  userIds.forEach((id) => {
+    const nick = memoryStore.getNickName(id, groupId, db)
+      ?? (latestNick.get(groupId, id) as { nick: string } | undefined)?.nick;
+    if (nick && !seen.has(nick)) {
+      seen.add(nick);
+      names.push(nick);
+    }
+  });
+  const hint = names.length > 1 ? `（可能是：${names.join('、')}）` : '';
+  return `这个称呼对应多位群友${hint}，请提供完整昵称${suffix}。`;
+}
+
 /** 本地执行一次工具调用，任何情况都返回一段给模型看的文本，不抛异常 */
 export async function runMemoryTool(groupId: number, name: string, rawInput: unknown): Promise<string> {
   const input = (rawInput ?? {}) as {
@@ -90,7 +116,11 @@ export async function runMemoryTool(groupId: number, name: string, rawInput: unk
         printLog(`[MemoryTool] recall_memory(${query}, about=${about}) -> 名字未解析`);
         return UNKNOWN_NAME(about);
       }
-      if (aboutUserIds && aboutUserIds.length > 1) return '这个称呼对应多位群友，请提供完整昵称，暂不混合他们的档案。';
+      if (aboutUserIds && aboutUserIds.length > 1) {
+        const msg = formatAmbiguousName(groupId, aboutUserIds, '，暂不混合他们的档案');
+        printLog(`[MemoryTool] recall_memory(${query}, about=${about}) -> 名字歧义 (${aboutUserIds.join(',')})`);
+        return msg;
+      }
 
       const result = await recallMemoryEvidence(groupId, {
         query, keywords, aboutUserIds, limit: TOOL_LIMIT, overview: input.overview === true,
@@ -109,7 +139,14 @@ export async function runMemoryTool(groupId: number, name: string, rawInput: unk
         printLog(`[MemoryTool] recall_chat(${query}, speaker=${speaker}) -> 名字未解析`);
         return UNKNOWN_NAME(speaker);
       }
-      if (speakerIds && speakerIds.length > 1) return '这个称呼对应多位群友，请提供完整昵称。';
+      if (speakerIds && speakerIds.length > 1) {
+        const msg = formatAmbiguousName(groupId, speakerIds);
+        printLog(`[MemoryTool] recall_chat(${query}, speaker=${speaker}) -> 名字歧义 (${speakerIds.join(',')})`);
+        return msg;
+      }
+
+      // 补导今昨两天备份，消除定时巩固间隔内的检索盲区
+      ingestRecentForGroup(groupId);
 
       const days = typeof input.days === 'number' && input.days > 0 ? Math.min(input.days, HISTORY_DAYS) : undefined;
       const result = await recallChatEvidence(groupId, {
