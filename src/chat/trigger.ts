@@ -7,7 +7,7 @@ const RECENT_AT_WINDOW = 100 * 1000;
 /** 主动插话概率的衰减周期 */
 const DECAY_PERIOD = 25 * 1000;
 /** 基础插话概率 */
-const BASE_CHANCE = 0.0125;
+const BASE_CHANCE = 0.0135;
 /** 近期被 @ 时的插话概率 */
 const RECENT_AT_CHANCE = 0.12;
 
