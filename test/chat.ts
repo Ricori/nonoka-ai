@@ -180,7 +180,35 @@ try {
   assert.equal(store.canSendSticker('group', 1), false);
   store.cleanChatConversations();
   assert.equal(store.canSendSticker('group', 1), true);
-  console.log('✓ 群聊逐条落盘、裁剪和清理不漏不重、UTC 跨日、续行与私聊隔离');
+
+  // 瞬时 EBUSY 期间后续消息进入同文件队列，解锁后按原顺序补写不丢不乱
+  const origAppend = fs.appendFileSync.bind(fs);
+  let lockLeft = 2;
+  const appendMock = mock.method(fs, 'appendFileSync', (...args: Parameters<typeof fs.appendFileSync>) => {
+    if (lockLeft > 0) {
+      lockLeft -= 1;
+      const err = new Error('EBUSY: resource busy or locked') as NodeJS.ErrnoException;
+      err.code = 'EBUSY';
+      throw err;
+    }
+    return origAppend(...args);
+  });
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    store.addGroupChatConversations(99, { role: 'user', userId: 1, isMentionMe: false, message: 'first', timestamp });
+    store.addGroupChatConversations(99, { role: 'user', userId: 2, isMentionMe: false, message: 'second', timestamp });
+    mock.timers.tick(50);
+    store.addGroupChatConversations(99, { role: 'user', userId: 3, isMentionMe: false, message: 'third', timestamp });
+    mock.timers.tick(150);
+    assert.equal(
+      fs.readFileSync(path.join(dir, '99_20261031.txt'), 'utf8'),
+      '[1]first\n[2]second\n[3]third\n',
+    );
+  } finally {
+    mock.timers.reset();
+    appendMock.mock.restore();
+  }
+  console.log('✓ 群聊逐条落盘、裁剪和清理不漏不重、UTC 跨日、续行、私聊隔离与 EBUSY 保序重试');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }
