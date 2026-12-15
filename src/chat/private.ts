@@ -3,6 +3,7 @@ import { botConfig } from '@/config';
 import { PrivateMessageData } from '@/types/event';
 import type { FormattedMessage } from '@/types/message';
 import { getLLMReply } from '@/service/llm';
+import { printLog } from '@/utils/print';
 import { measureTurn, noteCancelled, noteDelivery } from '@/utils/replyMetrics';
 import messageStorage from './storage/message';
 import { sendSegmentedReply } from './replySender';
@@ -24,6 +25,8 @@ async function processPrivate(userId: number, batch: FormattedMessage[]) {
     ? smartPacing(batch.map((m) => m.message), messageStorage.canSendSticker('private', userId)) : undefined;
   const sent = await sendSegmentedReply(reply.text, (msg) => bot.sendPrivateMsg(userId, msg), pacing, noteDelivery);
   if (sent) messageStorage.addPrivateChatMessage(userId, formatAssistantMessage(sent));
+  const content = (sent || reply.text).replace(/\r?\n/g, '\\n');
+  printLog(`[PrivateChat] user=${userId} sent=${!!sent} reply=${content}`);
 }
 
 const replies = new SessionQueue<FormattedMessage>(

@@ -112,7 +112,13 @@ class GroupChatHandler {
     const started = Date.now();
     const reply = await generateGroupReply(groupId, targets, turn.chance);
     const generated = Date.now();
-    const timing = `mode=${initiative ? 'initiative' : 'mention'} targets=${targets.length} wait_ms=${started - turn.started} generate_ms=${generated - started}`;
+    const timing = [
+      `group=${groupId}`,
+      `mode=${initiative ? 'initiative' : 'mention'}`,
+      `targets=${targets.length}`,
+      `wait_ms=${started - turn.started}`,
+      `generate_ms=${generated - started}`,
+    ].join(' ');
     if (!reply || skip()) {
       if (reply) noteCancelled();
       printLog(`[GroupChat] ${timing} sent=false reason=${reply ? 'cancelled' : 'no_reply'}`);
@@ -131,7 +137,8 @@ class GroupChatHandler {
       if (initiative) this.trigger.recordHit(groupId);
       else if (botConfig.aiReply.behavior?.recentExchanges) messageStorage.exchanges.remember(groupId, targets, sent);
     }
-    printLog(`[GroupChat] ${timing} send_ms=${Date.now() - generated} sent=${!!sent}`);
+    const content = (sent || reply.message).replace(/\r?\n/g, '\\n');
+    printLog(`[GroupChat] ${timing} send_ms=${Date.now() - generated} sent=${!!sent} reply=${content}`);
   }
 
   private async sendVoice(groupId: number, text: string, pacing?: SmartPacing): Promise<string> {
