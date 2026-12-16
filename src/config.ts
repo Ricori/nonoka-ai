@@ -39,7 +39,6 @@ export function updateBotConfig(updater: (current: BotConfig) => BotConfig) {
   const merged: BotConfig = {
     ...next,
     nonokaService: botConfig.nonokaService,
-    ...(botConfig.adminUserIds !== undefined ? { adminUserIds: botConfig.adminUserIds } : {}),
   };
 
   const candidate: NonokaConfig = { wsConfig, botConfig: merged };

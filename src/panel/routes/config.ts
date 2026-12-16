@@ -131,6 +131,7 @@ function redactConfig() {
   } = botConfig.aiReply;
   return {
     botConfig: {
+      adminUserIds: botConfig.adminUserIds ?? [],
       aiReply: {
         enable,
         blackList,
@@ -192,8 +193,14 @@ export async function handleConfigRoute(
 
     const bc = isPlainObject(body.botConfig) ? body.botConfig : null;
     const ar = bc && isPlainObject(bc.aiReply) ? bc.aiReply : null;
-    if (!ar || typeof ar.enable !== 'boolean') {
+    if (!bc || !ar || typeof ar.enable !== 'boolean') {
       sendJson(res, 400, { error: 'invalid config shape' });
+      return true;
+    }
+
+    const parsedAdminUserIds = bc.adminUserIds !== undefined ? parseIdList(bc.adminUserIds) : undefined;
+    if (bc.adminUserIds !== undefined && !parsedAdminUserIds) {
+      sendJson(res, 400, { error: '管理员 QQ 号必须为正整数数组' });
       return true;
     }
 
@@ -218,6 +225,7 @@ export async function handleConfigRoute(
     // 只覆写传入的面板字段，省略的子块保留 config.json 原值
     updateBotConfig((current) => ({
       ...current,
+      ...(parsedAdminUserIds ? { adminUserIds: parsedAdminUserIds } : {}),
       aiReply: {
         ...current.aiReply,
         enable: ar.enable as boolean,

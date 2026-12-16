@@ -47,6 +47,7 @@ export function mountAiConfig(root, ctx) {
     try {
       const payload = {
         botConfig: {
+          adminUserIds: fields.adminUsers.getValues(),
           aiReply: {
             enable: fields.enable.checked,
             blackList: fields.blackTags.getValues(),
@@ -122,6 +123,7 @@ export function mountAiConfig(root, ctx) {
     const mem = ar.memory || {};
 
     fields.enable.checked = !!ar.enable;
+    fields.adminUsers.setValues(cfg.botConfig?.adminUserIds || []);
     fields.blackTags.setValues(ar.blackList || []);
     fields.initTags.setValues(ar.initiativeList || []);
     fields.voiceTags.setValues(ar.voiceList || []);
@@ -164,6 +166,7 @@ export function mountAiConfig(root, ctx) {
 
     fields = {
       enable: el('input', { type: 'checkbox' }),
+      adminUsers: createTagInput({ placeholder: '输入管理员 QQ 号回车添加，可粘贴逗号分隔列表…', numericOnly: true }),
       blackTags: createTagInput({ placeholder: '输入群号回车添加，可粘贴逗号分隔列表…', numericOnly: true }),
       initTags: createTagInput({ placeholder: '输入群号回车添加…', numericOnly: true }),
       voiceTags: createTagInput({ placeholder: '输入群号回车添加…', numericOnly: true }),
@@ -225,6 +228,17 @@ export function mountAiConfig(root, ctx) {
           { style: { display: 'flex', alignItems: 'center', gap: '10px' } },
           el('label', { class: 'switch' }, fields.enable, el('span', { class: 'slider' })),
           el('span', { class: 'hint' }, '关闭后 Nonoka AI 将暂停所有群聊与私聊回复'),
+        ),
+      ),
+      el(
+        'div',
+        { class: 'form-row top' },
+        el('label', {}, '管理员 QQ'),
+        el(
+          'div',
+          {},
+          fields.adminUsers.el,
+          el('div', { class: 'hint', style: { marginTop: '5px' } }, '仅名单内的 QQ 可执行 /quota 等管理指令（支持私聊与群聊）'),
         ),
       ),
       el(

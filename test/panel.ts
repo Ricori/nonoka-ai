@@ -19,9 +19,11 @@ process.chdir(temp);
 try {
   const { handleConfigRoute } = await import('../src/panel/routes/config');
   const url = new URL('http://localhost/api/config');
-  const request = async (aiReply?: unknown, post = false, status = 200) => {
-    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ botConfig: { aiReply } }))]),
-      { method: post ? 'POST' : 'GET' });
+  const request = async (aiReply?: unknown, post = false, status = 200, extraBotConfig?: Record<string, unknown>) => {
+    const req = Object.assign(
+      Readable.from([Buffer.from(JSON.stringify({ botConfig: { ...extraBotConfig, aiReply } }))]),
+      { method: post ? 'POST' : 'GET' },
+    );
     let response = '';
     const res = {
       writeHead: (code: number) => assert.equal(code, status),
@@ -33,6 +35,7 @@ try {
   };
 
   const initial = await request();
+  assert.deepEqual(initial.botConfig.adminUserIds, [10001]);
   assert.equal(initial.botConfig.aiReply.enable, true);
   assert.equal('behavior' in initial.botConfig.aiReply, false);
   assert.deepEqual(initial.botConfig.aiReply.imageGen, {
@@ -55,6 +58,7 @@ try {
   // 省略子配置块时保留原值
   const updated = await request({ enable: false, blackList: [123], initiativeList: [456], voiceList: [789] }, true);
   assert.equal(updated.ok, true);
+  assert.deepEqual(updated.botConfig.adminUserIds, [10001]);
   assert.equal(updated.botConfig.aiReply.enable, false);
   assert.deepEqual(updated.botConfig.aiReply.blackList, [123]);
   assert.equal(updated.botConfig.aiReply.imageGen.dailyLimit, 15);
@@ -75,7 +79,8 @@ try {
     imageGen: { enable: true, whiteGroupIds: [111, 111], dailyLimit: 20, cooldownSec: 30, size: '1024x1536' },
     search: { enable: false, whiteGroupIds: [222, 222], dailyLimit: 35 },
     reminder: { enable: false, whiteGroupIds: [333, 333], maxPendingPerGroup: 15, maxPendingPerUser: 4, maxSpanDays: 14 },
-  }, true);
+  }, true, 200, { adminUserIds: [20002, 20002] });
+  assert.deepEqual(full.botConfig.adminUserIds, [20002]);
   assert.deepEqual(full.botConfig.aiReply.imageGen, {
     enable: true, whiteGroupIds: [111], dailyLimit: 20, cooldownSec: 30, size: '1024x1536',
   });
@@ -95,6 +100,7 @@ try {
 
   // 各类非法参数拒绝
   const base = { enable: true, blackList: [], initiativeList: [], voiceList: [] };
+  await request(base, true, 400, { adminUserIds: ['bad'] });
   await request({ ...base, blackList: ['bad'] }, true, 400);
   await request({ ...base, imageGen: { enable: true, whiteGroupIds: [], dailyLimit: 0, cooldownSec: 30, size: '1024x1024' } }, true, 400);
   await request({ ...base, imageGen: { enable: true, whiteGroupIds: [], dailyLimit: 15, cooldownSec: -1, size: '1024x1024' } }, true, 400);
@@ -121,7 +127,7 @@ try {
     enable: false, whiteGroupIds: [222], dailyLimit: 35,
   });
   assert.equal(saved.botConfig.nonokaService.apiKey, 'secret-sentinel');
-  assert.deepEqual(saved.botConfig.adminUserIds, [10001]);
+  assert.deepEqual(saved.botConfig.adminUserIds, [20002]);
   console.log('✓ 面板配置全项读写正常、省略子块保留原值、敏感字段脱敏、非法参数被拒绝');
 } finally {
   process.chdir(root);
