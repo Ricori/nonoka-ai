@@ -60,6 +60,13 @@ function formatPercent(fraction: number): string {
   return Number.isInteger(pct) ? `${pct}%` : `${pct.toFixed(1)}%`;
 }
 
+function formatBucketLabel(id: string): string {
+  const lower = id.trim().toLowerCase();
+  if (lower === '5h' || lower === '5-hour limit' || lower.endsWith('-5h')) return '5h 额度';
+  if (lower === 'weekly' || lower === 'weekly limit' || lower.endsWith('-weekly')) return '周额度';
+  return id;
+}
+
 /** 格式化服务端返回的上游额度与当日用量摘要 */
 export function formatQuotaMessage(data: LlmQuotaResponse, now = Date.now()): string {
   const lines: string[] = [`上游额度情况${data.cached ? '（缓存）' : ''}`];
@@ -78,7 +85,7 @@ export function formatQuotaMessage(data: LlmQuotaResponse, now = Date.now()): st
         } else if (bucket.remainingFraction === 1) {
           resetSuffix = '（未开始计时）';
         }
-        lines.push(`  - ${bucket.id}：剩余 ${remain}${resetSuffix}`);
+        lines.push(`  - ${formatBucketLabel(bucket.id)}：剩余 ${remain}${resetSuffix}`);
       }
     }
   } else if (data.quota.summaryText) {

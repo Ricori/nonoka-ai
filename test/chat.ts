@@ -522,8 +522,8 @@ try {
   };
   const formattedQuota = formatQuotaMessage(sampleQuota, Date.parse('2026-12-16T14:00:00.000Z'));
   assert.match(formattedQuota, /Model Group A/);
-  assert.match(formattedQuota, /剩余 85%（重置：12\/17 02:10，约 4h10m 后）/);
-  assert.match(formattedQuota, /剩余 100%（未开始计时）/);
+  assert.match(formattedQuota, /5h 额度：剩余 85%（重置：12\/17 02:10，约 4h10m 后）/);
+  assert.match(formattedQuota, /周额度：剩余 100%（未开始计时）/);
   assert.match(formattedQuota, /附加额度余额：42/);
   assert.match(formattedQuota, /回复 12 轮（搜索 3 轮 \/ 4 次）/);
   assert.match(formattedQuota, /输入 45\.2k（缓存 32\.1k \/ 71%）｜输出 3\.8k/);
