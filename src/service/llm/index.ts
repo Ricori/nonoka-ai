@@ -9,6 +9,7 @@ import type { FormattedMessage } from '@/types/message';
 const REPLY_TIMEOUT = 100000;
 // 重排等待时间含网络余量
 const RERANK_TIMEOUT = 45000;
+const QUOTA_TIMEOUT = 20000;
 const COMMON_TIMEOUT = 50000;
 
 /** 各轮共享生成预算，为最终文本保留时间。 */
@@ -230,4 +231,72 @@ export async function embedTexts(texts: string[]): Promise<EmbedResult | null> {
   const vectors = ret?.data?.vectors;
   if (!Array.isArray(vectors) || vectors.length !== texts.length) return null;
   return { vectors, model: typeof ret?.data?.model === 'string' ? ret.data.model : null };
+}
+
+export interface LlmQuotaBucket {
+  id: string;
+  remainingFraction: number | null;
+  resetTime: string | null;
+}
+
+export interface LlmQuotaGroup {
+  description: string;
+  buckets: LlmQuotaBucket[];
+}
+
+export interface DailyLlmUsage {
+  date: string;
+  turns: number;
+  searchTurns: number;
+  searches: number;
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+  searchInput: number;
+  searchCached: number;
+  searchOutput: number;
+}
+
+export interface LlmQuotaResponse {
+  fetchedAt: string;
+  cached: boolean;
+  models: {
+    reply: string;
+    memoryEvidence: string;
+  };
+  quota: {
+    groups: LlmQuotaGroup[];
+    credits: number | null;
+    summaryText: string | null;
+  };
+  today?: DailyLlmUsage;
+}
+
+export type LlmQuotaResult =
+  | { ok: true; data: LlmQuotaResponse }
+  | { ok: false; error: string };
+
+/** 查询服务端上游实时剩余额度与当日用量 */
+export async function getLlmQuota(refresh = false): Promise<LlmQuotaResult> {
+  const { url, headers } = serviceRequest(refresh ? '/api/llm/quota?refresh=1' : '/api/llm/quota');
+  try {
+    const ret = await Axios.get<LlmQuotaResponse>(url, { headers, timeout: QUOTA_TIMEOUT });
+    const { data } = ret;
+    if (!data || typeof data !== 'object' || !data.quota || !Array.isArray(data.quota.groups)) {
+      return { ok: false, error: '服务端返回数据格式异常' };
+    }
+    return { ok: true, data };
+  } catch (e: unknown) {
+    const err = e as {
+      message?: string;
+      response?: { status?: number; data?: { error?: string } | string };
+    };
+    const bodyErr = typeof err.response?.data === 'object' && err.response?.data && 'error' in err.response.data
+      ? err.response.data.error
+      : undefined;
+    const detail = bodyErr || err.message || '请求失败';
+    printError(`[LLM quota error] ${detail}`);
+    return { ok: false, error: String(detail).slice(0, 180) };
+  }
 }

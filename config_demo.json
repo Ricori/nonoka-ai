@@ -4,6 +4,7 @@
     "port": 6700
   },
   "botConfig": {
+    "adminUserIds": [],
     "nonokaService": {
       "baseUrl": "",
       "apiKey": ""

@@ -6,6 +6,8 @@ export interface WSConfig {
 }
 
 export interface BotConfig {
+  /** 管理员 QQ 号列表（仅列表内用户可执行 /quota 等管理指令） */
+  adminUserIds?: number[];
   /** nonoka API服务 */
   nonokaService: {
     /** API服务地址 */

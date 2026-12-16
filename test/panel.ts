@@ -9,6 +9,7 @@ import { Readable } from 'node:stream';
 const root = process.cwd();
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nonoka-panel-'));
 const demo = JSON.parse(fs.readFileSync(path.join(root, 'config_demo.json'), 'utf8'));
+demo.botConfig.adminUserIds = [10001];
 demo.botConfig.nonokaService.apiKey = 'secret-sentinel';
 assert.equal('behavior' in demo.botConfig.aiReply, false);
 assert.equal('count' in demo.botConfig.aiReply.search, false);
@@ -120,6 +121,7 @@ try {
     enable: false, whiteGroupIds: [222], dailyLimit: 35,
   });
   assert.equal(saved.botConfig.nonokaService.apiKey, 'secret-sentinel');
+  assert.deepEqual(saved.botConfig.adminUserIds, [10001]);
   console.log('✓ 面板配置全项读写正常、省略子块保留原值、敏感字段脱敏、非法参数被拒绝');
 } finally {
   process.chdir(root);

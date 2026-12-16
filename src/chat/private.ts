@@ -9,6 +9,7 @@ import messageStorage from './storage/message';
 import { sendSegmentedReply } from './replySender';
 import { smartPacing } from './smartBubbles';
 import { formatAssistantMessage, formatMessage } from './format';
+import { tryHandlePrivateCommand } from './commands';
 import { SessionQueue } from './sessionQueue';
 
 async function processPrivate(userId: number, batch: FormattedMessage[]) {
@@ -33,8 +34,10 @@ const replies = new SessionQueue<FormattedMessage>(
   1500,
 );
 
-export function handlePrivateMessage(data: PrivateMessageData) {
-  if (!botConfig.aiReply.enable) return;
+export function handlePrivateMessage(data: PrivateMessageData): Promise<void> | void {
+  const commandTask = tryHandlePrivateCommand(data);
+  if (commandTask) return commandTask;
+  if (!botConfig.aiReply.enable) return undefined;
   const message = formatMessage({
     selfId: data.self_id,
     userId: data.user_id,
@@ -43,4 +46,5 @@ export function handlePrivateMessage(data: PrivateMessageData) {
     cleanImage: false,
   });
   replies.enqueue(data.user_id, message, 450);
+  return undefined;
 }

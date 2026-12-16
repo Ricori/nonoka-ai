@@ -34,6 +34,7 @@ yarn install
 复制 `config_demo.json` 为 `config.json`，填这两个：
 
 - `wsConfig` —— OneBot 正向 WS 的 host / port
+- `botConfig.adminUserIds` —— 管理员 QQ 号列表（用于 `/quota` 等管理指令，支持 `/quota` 及 `/quota refresh` 查询上游额度与当日用量）
 - `botConfig.nonokaService` —— Nonoka 服务地址与 apiKey
 
 然后：

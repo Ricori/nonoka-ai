@@ -15,6 +15,7 @@ import {
 import { measureTurn, noteCancelled, noteDelivery } from '@/utils/replyMetrics';
 import messageStorage from './storage/message';
 import { formatAssistantMessage, formatMessage } from './format';
+import { tryHandleGroupCommand } from './commands';
 import { sendSegmentedReply, type SmartPacing } from './replySender';
 import { smartPacing } from './smartBubbles';
 import { dropStickerPlaceholder } from './stickerMap';
@@ -48,6 +49,8 @@ class GroupChatHandler {
   private incoming = new Map<number, Promise<void>>();
 
   handle(data: GroupMessageData) {
+    const commandTask = tryHandleGroupCommand(data);
+    if (commandTask) return commandTask;
     const id = data.group_id;
     if (!enabled(id)) return Promise.resolve();
     const ref = hasReply(data.message) ? bot.getMessageFromId(getReplyMsgId(data.message)) : undefined;

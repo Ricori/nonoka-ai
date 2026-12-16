@@ -4,6 +4,7 @@ import bot from '@/bot';
 import { botConfig } from '@/config';
 import { handleGroupMessage } from '@/chat/group';
 import { handlePrivateMessage } from '@/chat/private';
+import { formatQuotaMessage, parseQuotaCommand } from '@/chat/commands';
 import { sendSegmentedReply } from '@/chat/replySender';
 import { smartBubbles, smartPacing } from '@/chat/smartBubbles';
 import { explicitlyClosed, RecentExchanges } from '@/chat/context';
@@ -481,6 +482,109 @@ try {
   assert.deepEqual(batches.map((b) => b.length), [1, 20, 3]);
   assert.equal(queue.busy(1), false);
   console.log('✓ 会话互不阻塞，超出上下文的待办分批执行，空闲队列回收');
+
+  // 管理员 /quota 指令（私聊与群聊权限、缓存刷新、格式化与失败提示）
+  assert.deepEqual(parseQuotaCommand('/quota'), { refresh: false, explicitTarget: true });
+  assert.deepEqual(parseQuotaCommand(' /QUOTA refresh '), { refresh: true, explicitTarget: true });
+  assert.deepEqual(parseQuotaCommand('[CQ:at,qq=100] /quota -r', 100), { refresh: true, explicitTarget: true });
+  assert.deepEqual(parseQuotaCommand('/quota', 100), { refresh: false, explicitTarget: false });
+  assert.equal(parseQuotaCommand('[CQ:at,qq=200] /quota', 100), null);
+  assert.equal(parseQuotaCommand('/quota extra', 100), null);
+
+  const sampleQuota = {
+    fetchedAt: '2026-12-16T14:00:00.000Z',
+    cached: false,
+    models: { reply: 'reply-model', memoryEvidence: 'rerank-model' },
+    quota: {
+      groups: [{
+        description: 'Model Group A',
+        buckets: [
+          { id: '5-hour limit', remainingFraction: 0.85, resetTime: '2026-12-16T18:10:00.000Z' },
+          { id: 'weekly limit', remainingFraction: 1, resetTime: null },
+        ],
+      }],
+      credits: 42,
+      summaryText: null,
+    },
+    today: {
+      date: '2026-12-16',
+      turns: 12,
+      searchTurns: 3,
+      searches: 4,
+      input: 45200,
+      cached: 32100,
+      output: 3800,
+      reasoning: 1000,
+      searchInput: 10000,
+      searchCached: 5000,
+      searchOutput: 900,
+    },
+  };
+  const formattedQuota = formatQuotaMessage(sampleQuota, Date.parse('2026-12-16T14:00:00.000Z'));
+  assert.match(formattedQuota, /Model Group A/);
+  assert.match(formattedQuota, /剩余 85%（重置：12\/17 02:10，约 4h10m 后）/);
+  assert.match(formattedQuota, /剩余 100%（未开始计时）/);
+  assert.match(formattedQuota, /附加额度余额：42/);
+  assert.match(formattedQuota, /回复 12 轮（搜索 3 轮 \/ 4 次）/);
+  assert.match(formattedQuota, /输入 45\.2k（缓存 32\.1k \/ 71%）｜输出 3\.8k/);
+
+  const prevAdmins = botConfig.adminUserIds;
+  const prevEnable = botConfig.aiReply.enable;
+  botConfig.adminUserIds = [777];
+  // 即使 AI 回复暂停，管理员仍可使用 /quota
+  botConfig.aiReply.enable = false;
+  const quotaUrls: string[] = [];
+  let quotaShouldFail = false;
+  const getMock = mock.method(axios, 'get', async (url: string) => {
+    quotaUrls.push(url);
+    if (quotaShouldFail) {
+      const err = Object.assign(new Error('Request failed'), { response: { status: 502, data: { error: 'upstream quota failed' } } });
+      throw err;
+    }
+    return { data: sampleQuota };
+  });
+  const cmdPrivateSent: { userId: number; msg: string }[] = [];
+  const cmdGroupSent: { groupId: number; msg: string; atUser?: number | string }[] = [];
+  const privMock = mock.method(bot, 'sendPrivateMsg', async (userId: number, msg: string) => {
+    cmdPrivateSent.push({ userId, msg });
+    return 1;
+  });
+  const grpMock = mock.method(bot, 'sendGroupMsg', async (groupId: number, msg: string, atUser?: number | string) => {
+    cmdGroupSent.push({ groupId, msg, atUser });
+    return 1;
+  });
+  try {
+    // 非管理员私聊与群聊 @：拒绝且不调用服务端接口；群聊未 @：静默忽略
+    await handlePrivateMessage({ ...privateEvent(50), user_id: 888, message: '/quota' });
+    await handleGroupMessage({ ...groupEvent(51, 888, false), message: '/quota' });
+    await handleGroupMessage({ ...groupEvent(52, 888, true), message: '[CQ:at,qq=100] /quota' });
+    assert.equal(quotaUrls.length, 0);
+    assert.deepEqual(cmdPrivateSent, [{ userId: 888, msg: '仅管理员可使用 /quota' }]);
+    assert.deepEqual(cmdGroupSent, [{ groupId: -100, msg: '仅管理员可使用 /quota', atUser: 888 }]);
+
+    // 管理员私聊 /quota 与群聊 /quota refresh
+    await handlePrivateMessage({ ...privateEvent(53), user_id: 777, message: '/quota' });
+    await handleGroupMessage({ ...groupEvent(54, 777, false), message: '/quota refresh' });
+    assert.deepEqual(quotaUrls, [
+      'http://127.0.0.1:1/api/llm/quota',
+      'http://127.0.0.1:1/api/llm/quota?refresh=1',
+    ]);
+    assert.match(cmdPrivateSent.at(-1)!.msg, /上游额度情况/);
+    assert.equal(cmdGroupSent.at(-1)!.atUser, 777);
+    assert.match(cmdGroupSent.at(-1)!.msg, /上游额度情况/);
+
+    // 服务端异常时向管理员返回清晰报错
+    quotaShouldFail = true;
+    await handlePrivateMessage({ ...privateEvent(55), user_id: 777, message: '/quota' });
+    assert.equal(cmdPrivateSent.at(-1)!.msg, '获取上游额度失败：upstream quota failed');
+  } finally {
+    getMock.mock.restore();
+    privMock.mock.restore();
+    grpMock.mock.restore();
+    botConfig.adminUserIds = prevAdmins;
+    botConfig.aiReply.enable = prevEnable;
+  }
+  console.log('✓ 管理员 /quota 指令权限隔离、格式化、刷新与错误提示正常');
 } finally {
   mock.restoreAll();
   mock.timers.reset();
