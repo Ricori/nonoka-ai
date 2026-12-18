@@ -2,6 +2,8 @@ import {
   apiFetch, apiPost, createTagInput, el, renderOfflineBanner, toast,
 } from '../api.js';
 
+const SENDER_KEY_HEADER = 'X-Sender-Key';
+
 function createKvEditor(initialMap, keyPh, valPh, multiline = false) {
   const table = el('table', { class: 'map-table' });
 
@@ -62,6 +64,7 @@ export function mountAssistantFeatures(root, ctx) {
 
   async function save() {
     if (!latestCfg || !fields) return;
+    const senderKey = fields.askSenderKey.value.trim();
     try {
       const next = {
         ...latestCfg,
@@ -82,6 +85,8 @@ export function mountAssistantFeatures(root, ctx) {
             timeoutSec: parsePosInt(fields.askTimeout.value, 60),
             retries: parseNonNegInt(fields.askRetries.value, 2),
             retryDelaySec: parseNonNegInt(fields.askRetryDelay.value, 3),
+            // 只提交改动的密钥；其余 header 由后端保留磁盘原值
+            ...(senderKey ? { headers: { [fields.senderKeyName]: senderKey } } : {}),
           },
         },
         hPic: {
@@ -91,6 +96,12 @@ export function mountAssistantFeatures(root, ctx) {
         },
       };
       await apiPost('/api/assistant/config', next);
+      if (senderKey) {
+        // 保持本地缓存为打码形态，避免明文留在内存里被再次提交
+        next.ask.github.headers = { ...(latestCfg.ask?.github?.headers || {}), [fields.senderKeyName]: '******' };
+        fields.askSenderKey.value = '';
+        fields.askSenderKey.placeholder = '已设置（留空则保持不变）';
+      }
       latestCfg = next;
       toast('Assistant 功能配置已保存并热生效');
     } catch (e) {
@@ -120,6 +131,16 @@ export function mountAssistantFeatures(root, ctx) {
     const askRetries = el('input', { class: 'input mono', value: String(askGithub.retries ?? 2) });
     const askRetryDelay = el('input', { class: 'input mono', value: String(askGithub.retryDelaySec ?? 3) });
     const askGroups = createKvEditor(askGithub.groups, 'group_openid', 'owner/repo', false);
+    // 磁盘上的键名大小写可能不同，沿用原键名，避免写出两个同义 header
+    const senderKeyName = Object.keys(askGithub.headers || {})
+      .find((k) => k.toLowerCase() === SENDER_KEY_HEADER.toLowerCase()) || SENDER_KEY_HEADER;
+    const senderKeySet = !!askGithub.headers?.[senderKeyName];
+    const askSenderKey = el('input', {
+      class: 'input mono',
+      type: 'password',
+      autocomplete: 'new-password',
+      placeholder: senderKeySet ? '已设置（留空则保持不变）' : '未设置，输入后保存即写入',
+    });
 
     const hPicEnable = el('input', { type: 'checkbox', checked: !!cfg.hPic?.enable });
     const hPicR18 = el('input', { type: 'checkbox', checked: !!cfg.hPic?.enableR18 });
@@ -130,6 +151,7 @@ export function mountAssistantFeatures(root, ctx) {
     fields = {
       repeaterEnable, repeaterBlack, welcomeEnable, welcomeEditor,
       askWebhook, askCooldown, askTimeout, askRetries, askRetryDelay, askGroups,
+      askSenderKey, senderKeyName,
       hPicEnable, hPicR18, hPicWhite, adminTags,
     };
 
@@ -225,6 +247,17 @@ export function mountAssistantFeatures(root, ctx) {
         el('div', { class: 'form-row' }, el('label', {}, 'webhookUrl'), askWebhook),
         el(
           'div',
+          { class: 'form-row top' },
+          el('label', {}, senderKeyName),
+          el(
+            'div',
+            {},
+            askSenderKey,
+            el('div', { class: 'hint', style: { marginTop: '5px' } }, '只写字段：面板不回显明文，留空保存不会改动现有值；填入新值保存后覆盖 config.json 中的 ask.github.headers。'),
+          ),
+        ),
+        el(
+          'div',
           { class: 'grid-4', style: { marginBottom: '14px' } },
           el('div', {}, el('label', { class: 'hint', style: { display: 'block', marginBottom: '5px' } }, '冷却（秒）'), askCooldown),
           el('div', {}, el('label', { class: 'hint', style: { display: 'block', marginBottom: '5px' } }, '超时（秒）'), askTimeout),
@@ -244,7 +277,7 @@ export function mountAssistantFeatures(root, ctx) {
               class: 'btn sm',
               onClick: () => askGroups.addRow(),
             }, '+ 添加群')),
-            el('div', { class: 'hint', style: { marginTop: '6px' } }, '左：group_openid，右：对应的 GitHub 仓库（owner/repo）。ask.github.headers 含密钥，请在 config.json 中维护。'),
+            el('div', { class: 'hint', style: { marginTop: '6px' } }, '左：group_openid，右：对应的 GitHub 仓库（owner/repo）。'),
           ),
         ),
       ),
@@ -291,7 +324,7 @@ export function mountAssistantFeatures(root, ctx) {
         { class: 'card' },
         el('div', { class: 'card-head' }, el('span', { class: 'section-num' }, '05'), el('h2', {}, '管理员与安全说明')),
         el('div', { class: 'form-row top' }, el('label', {}, '管理员 user_openid'), adminTags.el),
-        el('div', { class: 'hint' }, '服务密钥、API Key 与 ask.github.headers 均不在面板展示明文，保留磁盘原值；需要修改时请直接编辑服务器 config.json。'),
+        el('div', { class: 'hint' }, '服务密钥、API Key 与 ask.github.headers 均不在面板展示明文，保留磁盘原值；X-Sender-Key 可在 /ask 卡片中覆盖写入，其余请直接编辑服务器 config.json。'),
       ),
     );
   }
